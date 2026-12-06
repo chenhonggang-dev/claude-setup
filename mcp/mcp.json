@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "chrome-devtools": {
+      "type": "stdio",
+      "command": "/Users/chenhonggang/.npm-global/bin/npx",
+      "args": [
+        "-y",
+        "chrome-devtools-mcp@latest",
+        "--no-usage-statistics"
+      ]
+    },
+    "github": {
+      "type": "stdio",
+      "command": "bash",
+      "args": [
+        "/Users/chenhonggang/.local/bin/github-mcp-server-launcher.sh"
+      ]
+    }
+  }
+}

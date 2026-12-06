@@ -1,115 +1,115 @@
-# Claude Code 技能与 MCP 清单
+# Claude Code 配置快照
 
-本机 Claude Code 配置快照，记录当前安装的插件、技能、agents 与 MCP 服务器的来源。导出日期 2026-11-29，Claude Code 2.1.330，macOS。
+本机 Claude Code 的 skill、agent、hook、MCP 与 plugin 配置备份。导出时间 2026-12-06，Claude Code 2.1.336，macOS。
 
-共安装 30 个插件（29 个启用，claude-mem 已禁用），启用插件提供 101 个技能、31 个 agent；另有 11 个本地技能和 3 个本地 agent。MCP 共 3 个 stdio 服务器，另有 2 个由插件自带（context-mode 启用，claude-mem 禁用）。
+当前状态：**18 个本地 skill、1 个本地 agent、3 个 hook、2 个 MCP 服务器、1 个插件市场（mattpocock-skills）**。
 
-## 插件与技能
+> 本仓库会整体覆盖旧快照。`settings.json` 中的网关 token 已脱敏为 `<YOUR_GATEWAY_TOKEN>`，其余内容与本机一致。
 
-| 插件 | 版本 | 状态 | 内容 | 来源 |
-|---|---|---|---|---|
-| superpowers | 7.0.2 | 启用 | 15 个技能：brainstorming, diagnosing-superpowers, dispatching-parallel-agents, executing-plans, finishing-a-development-branch, receiving-code-review, requesting-code-review, subagent-driven-development, systematic-debugging, test-driven-development, using-git-worktrees, using-superpowers, verification-before-completion, writing-plans, writing-skills；1 个 SessionStart hook | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) |
-| caveman | 2.7.0 | 启用 | 17 个技能：caveman, cavecrew, caveman-commit, caveman-compress, caveman-discover, caveman-evidence-review, caveman-explore, caveman-help, caveman-init, caveman-learn, caveman-manage, caveman-optimize, caveman-setup, caveman-stats, lean-build, safe-refactor, surgical-patch；3 个 agent：cavecrew-builder, cavecrew-investigator, cavecrew-reviewer；2 个 hook：SessionStart, UserPromptSubmit | [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman) |
-| mattpocock-skills | 1.3.1 | 启用 | 24 个技能：ask-matt, codebase-design, domain-modeling, grill-me, grill-with-docs, grilling, handoff, implement, implement-spec, improve-codebase-architecture, pr, prototype, research, retro, setup-matt-pocock-skills, teach, to-questionnaire, to-spec, to-tickets, triage, wait-what, wayfinder, wizard, writing-for-agents | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official)（上游 [mattpocock/skills](https://github.com/mattpocock/skills)） |
-| claude-security | 0.13.1 | 启用 | 6 个技能：attack-surface-analysis, ci-review, claude-security, hosted, install-cli, threat-model；17 个 agent（scan-*、patch-*、attack-surface-*、explore 等）；5 个 hook | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) |
-| dev-skills | 1.0.0 | 启用 | 12 个技能：ai-regression-testing, api-and-interface-design, context-budget, contract-first, database-migrations, e2e-testing, error-handling, frontend-ui-engineering, observability-and-instrumentation, performance-optimization, regex-vs-llm-structured-text, security-and-hardening | 本地目录 marketplace `dev-skills-local`，无上游仓库 |
-| static-analysis | 1.5.1 | 启用 | 3 个技能：codeql, sarif-parsing, semgrep | [trailofbits/skills](https://github.com/trailofbits/skills) |
-| differential-review | 1.1.4 | 启用 | 2 个技能：diff-review, differential-review；1 个 agent：adversarial-modeler | [trailofbits/skills](https://github.com/trailofbits/skills) |
-| cicd-skills | 1.0.0 | 启用 | 2 个技能：ci-cd-pipeline, gh-fix-ci | 本地目录 marketplace `cicd-skills-local`，无上游仓库 |
-| ralph-loop | 1.0.1 | 启用 | 3 个技能：ralph-loop, cancel-ralph, help；1 个 Stop hook | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) |
-| context-mode | 2.1.8 | 启用 | 3 个技能：ctx-doctor, ctx-stats, ctx-upgrade；4 个 hook；自带 MCP 服务器 `context-mode` | [mksglu/context-mode](https://github.com/mksglu/context-mode) |
-| audit-context-building | 2.0.2 | 启用 | 1 个技能：audit-context-building；1 个 agent：function-analyzer | [trailofbits/skills](https://github.com/trailofbits/skills) |
-| code-review | 1.0.1 | 启用 | 1 个技能：code-review | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) |
-| insecure-defaults | 2.0.3 | 启用 | 1 个技能：audit | [trailofbits/skills](https://github.com/trailofbits/skills) |
-| modern-python | 1.6.2 | 启用 | 1 个技能：modern-python；1 个 SessionStart hook | [trailofbits/skills](https://github.com/trailofbits/skills) |
-| mutation-testing | 1.9.2 | 启用 | 1 个技能：mutation-testing | [trailofbits/skills](https://github.com/trailofbits/skills) |
-| property-based-testing | 1.2.2 | 启用 | 1 个技能：property-based-testing | [trailofbits/skills](https://github.com/trailofbits/skills) |
-| pr-review-toolkit | 1.0.1 | 启用 | 1 个技能：review-pr；6 个 agent：code-reviewer, code-simplifier, comment-analyzer, pr-test-analyzer, silent-failure-hunter, type-design-analyzer | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) |
-| sharp-edges | 1.1.3 | 启用 | 1 个技能：sharp-edges；1 个 agent：sharp-edges-analyzer | [trailofbits/skills](https://github.com/trailofbits/skills) |
-| skill-creator | 0fbfda5a91f4 | 启用 | 1 个技能：skill-creator | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) |
-| slide-maker | 5.8.0 | 启用 | 1 个技能：slide-maker | [addsumtech/slides_maker](https://github.com/addsumtech/slides_maker) |
-| spec-to-code-compliance | 2.0.2 | 启用 | 1 个技能：spec-to-code-compliance；1 个 agent：spec-compliance-checker | [trailofbits/skills](https://github.com/trailofbits/skills) |
-| supply-chain-risk-auditor | 2.0.4 | 启用 | 1 个技能：supply-chain-risk-auditor | [trailofbits/skills](https://github.com/trailofbits/skills) |
-| anthropic-dev-skills | 1.0.0 | 启用 | 1 个技能：mcp-builder | 本地目录 marketplace `anthropic-skills-local`，无上游仓库 |
-| andrej-karpathy-skills | 1.0.0 | 启用 | 1 个技能：karpathy-guidelines | [multica-ai/andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills) |
-| code-simplifier | 1.0.0 | 启用 | 无技能；1 个 agent：code-simplifier | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) |
-| claude-mem | 16.0.1 | **禁用** | 30 个技能、9 个 hook、自带 MCP 服务器 `mcp-search`；禁用后不加载 | [thedotmack/claude-mem](https://github.com/thedotmack/claude-mem) |
+## 目录结构
 
-启用插件技能合计 101 个，agent 合计 31 个。
+```
+.
+├── CLAUDE.md                     全局指令（回复风格、诊断 vs 执行、编码纪律）
+├── settings.json                 ~/.claude/settings.json（token 已脱敏）
+├── skills/                       18 个本地 skill（各自含 SKILL.md）
+├── agents/comment-sicko.md       本地 agent
+├── hooks/                        settings.json 里引用的 3 个脚本
+├── docs/harness/claude-code.md   pstack skill 的 Cursor→Claude Code 映射说明
+├── mcp/mcp.json                  用户级 MCP 服务器配置
+├── mcp/github-mcp-server-launcher.sh
+└── plugins/
+    ├── installed_plugins.json
+    └── known_marketplaces.json
+```
 
-### 语言服务器插件（无技能，只提供 LSP）
+## 本地 Skill
 
-jdtls-lsp（Java）、pyright-lsp（Python）、typescript-lsp（TypeScript/JavaScript）、clangd-lsp（C/C++），版本均为 1.0.0，来源 [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official)。
+| Skill | 用途 | 触发 |
+|---|---|---|
+| benchmark-checklist | 在报告或依据性能测量行动前，审查测量是否可信（限流、调参、上限、错误、可重复性、相关性）。 | 自动 |
+| blast-radius | 上线前找出改动在 diff 之外可能破坏什么，并用真实代码证明关键假设。 | 自动 |
+| bro | 把上一条消息用大白话复述，去掉术语。 | 手动 `/bro` |
+| correct | 找出 agent 在本仓库反复犯的错，用架构/类型/lint 让每个错不可能再犯。 | 自动 |
+| dispatching-parallel-agents | 面对 2 个以上无共享状态的独立任务时并行分派。 | 自动 |
+| finishing-a-development-branch | 实现完成、测试通过后，决定如何合并/收尾。 | 自动 |
+| git-guardrails-claude-code | 配置 hook 阻止危险 git 命令（push、reset --hard、clean、branch -D 等）。 | 手动 |
+| in-your-own-words | 用自己的话复述用户目标与要解决的问题。 | 手动 `/in-your-own-words` |
+| ketchup | 用大白话和小图示补上用户上条消息以来发生的变化，并列出等待用户处理的事项。 | 手动 `/ketchup` |
+| no-comments | 召唤 Comment Sicko，修复被接受的发现，并为声称的约束提供代码化表达。 | 手动 |
+| quality-gate | 对本次改动做质量门禁：先跑机器检查拿证据，再判断测试假绿、失败路径、契约与回滚，给 PASS/FAIL/NEED_HUMAN。 | 手动 |
+| receiving-code-review | 收到代码评审意见、实施建议前使用，要求技术严谨。 | 自动 |
+| setup-pre-commit | 配置 Husky pre-commit + lint-staged(Prettier) + 类型检查 + 测试。 | 手动 |
+| show-me-your-work | 为长时间/无人值守的工作保留可审阅的决策轨迹（TSV：决策、原因、证据、结果）。 | 自动 |
+| unslop | 去掉写作中的 AI 腔。 | 手动 |
+| using-git-worktrees | 开始需要隔离的特性开发或执行实现计划前，确保有独立 worktree。 | 自动 |
+| verification-before-completion | 声称"完成/已修复/通过"、提交或建 PR 前，必须跑验证命令并确认输出。 | 自动 |
+| why | 回答"为什么这样做/为什么选 Y"、设计理由、回归、复盘、有数据支撑的阈值，给带引用的结论。 | 手动 `/why` |
+
+## 本地 Agent
+
+| Agent | 说明 |
+|---|---|
+| comment-sicko | 极端反注释的审查者：删除叙述性注释、被注释掉的死代码、绕过式说明，只保留法律头、外部依赖强制的非显然行为、`// prettier-ignore`、公开 API 契约文档、解释约束的 issue/RFC 链接。 |
+
+## Hook
+
+在 `settings.json` 的 `hooks` 中注册：
+
+| 脚本 | 事件 | 作用 |
+|---|---|---|
+| `hooks/block-dangerous-git.sh` | PreToolUse (Bash) | 拦截危险 git 命令。 |
+| `hooks/pre-commit-check.sh` | PreToolUse (Bash) | `git commit` 前在目标仓库跑类型检查与测试，失败则拦下；仓库自带 husky 时交给它。 |
+| `hooks/claude-notify.sh` | Stop / Notification | macOS 横幅 + 提示音（桌面 App 通知已关，这是唯一通知路径）。 |
 
 ## MCP 服务器
 
-以下 3 个为自建 stdio 服务器，配置位于 `~/.claude.json` 的 `mcpServers`。
+用户级配置在 `mcp/mcp.json`：
 
-| 名称 | 版本 | 安装方式 | 来源 | 说明 |
-|---|---|---|---|---|
-| github | 2.0.3 | 二进制 `~/.local/bin/github-mcp-server` | [github/github-mcp-server](https://github.com/github/github-mcp-server) | 通过 `github-mcp-server-launcher.sh` 启动，token 由 `gh auth token` 运行时注入，不落盘 |
-| codebase-memory-mcp | 0.12.1 | 二进制 `~/.local/bin/codebase-memory-mcp` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) | 代码图谱索引与查询，数据在 `~/.cache/codebase-memory-mcp/`；同时以 `hook-augment` 子命令挂到 PreToolUse/PostToolUse/SessionStart/SubagentStart |
-| chrome-devtools | 1.12.0 | `npx -y chrome-devtools-mcp@latest` | [ChromeDevTools/chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) | 浏览器调试，启动参数 `--no-usage-statistics`；每次启动拉 `@latest`，实际版本随上游浮动 |
+| 名称 | 类型 | 命令 | 说明 |
+|---|---|---|---|
+| chrome-devtools | stdio | `npx -y chrome-devtools-mcp@latest --no-usage-statistics` | Chrome DevTools MCP。 |
+| github | stdio | `bash ~/.local/bin/github-mcp-server-launcher.sh` | GitHub MCP；启动脚本运行时从 `gh auth token` 取 token，仓库内不含任何密钥。 |
 
-另有两个由插件自带的 MCP 服务器：context-mode 的 `context-mode`（启用），claude-mem 的 `mcp-search`（插件已禁用，不加载）。
+> 本机命令路径是绝对路径（`/Users/chenhonggang/...`），换机器时改成自己的路径。
 
-## 本地技能、agents 与 hooks
+## 插件
 
-本地技能位于 `~/.claude/skills/`，共 11 个，不经 marketplace 分发：
+| 插件 | 版本 | 市场 | 来源 |
+|---|---|---|---|
+| mattpocock-skills | 1.3.2 | mattpocock | [mattpocock/skills](https://github.com/mattpocock/skills) |
 
-- 手写技能：`archify`、`blueprint-writer`、`prd-development`
-- 其余 7 个：`brand`、`design`、`design-system`、`banner-design`、`slides`、`ui-styling`、`ui-ux-pro-max`
-- `oil-ui` 是指向 `~/.agents/skills/oil-ui` 的软链接（该目录保存完整技能仓库副本）
-
-`~/.claude/agents/` 有 3 个手写 agent：`codebase-memory-auditor`、`codebase-memory-scout`、`codebase-memory`。
-
-`~/.claude/hooks/` 有 3 个脚本：`quality-gate.sh`（PostToolUse `Write|Edit --fast`、Stop `--full`）、`danger-guard.py`（PreToolUse Bash）、`notify-done.sh`（Stop 通知）。其余 hook 由插件提供。
-
-## Marketplace
-
-`claude plugin marketplace list` 共 11 个：
-
-| 名称 | 来源 |
-|---|---|
-| anthropic-plugin-directory | 内置（Anthropic Directory） |
-| claude-plugins-official | GitHub anthropics/claude-plugins-official |
-| caveman | GitHub JuliusBrussee/caveman |
-| karpathy-skills | GitHub multica-ai/andrej-karpathy-skills |
-| slides-maker | GitHub addsumtech/slides_maker |
-| trailofbits | GitHub trailofbits/skills |
-| context-mode | GitHub mksglu/context-mode |
-| thedotmack | GitHub thedotmack/claude-mem |
-| dev-skills-local | 本地目录 `~/.claude/plugins/local/dev-skills-market` |
-| anthropic-skills-local | 本地目录 `~/.claude/plugins/local/anthropic-skills-market` |
-| cicd-skills-local | 本地目录 `~/.claude/plugins/local/cicd-skills-market` |
-
-## 恢复要点
+`plugins/installed_plugins.json` 记录了安装信息。本机 `plugins/cache` 目前为空，若插件未生效，重新安装：
 
 ```bash
-# 1. 添加 marketplace（GitHub 源）
-claude plugin marketplace add anthropics/claude-plugins-official
-claude plugin marketplace add JuliusBrussee/caveman
-claude plugin marketplace add multica-ai/andrej-karpathy-skills
-claude plugin marketplace add addsumtech/slides_maker
-claude plugin marketplace add trailofbits/skills
-claude plugin marketplace add mksglu/context-mode
-claude plugin marketplace add thedotmack/claude-mem
-
-# 2. 安装插件
-claude plugin install superpowers@claude-plugins-official
-claude plugin install caveman@caveman
-# ……其余插件同理，格式为 <插件>@<marketplace>
-
-# 3. MCP 依赖
-npm i -g chrome-devtools-mcp
-
-# 4. 二进制
-# github-mcp-server、codebase-memory-mcp 放入 ~/.local/bin/
-# github MCP 需要先 gh auth login
+/plugin marketplace add mattpocock/skills
+/plugin install mattpocock-skills@mattpocock
 ```
 
-三个本地目录 marketplace（dev-skills、anthropic-skills、cicd-skills）没有上游仓库，无法用一条命令恢复，需要从原机器复制 `~/.claude/plugins/local/` 下的对应目录。本地技能（`~/.claude/skills/` 除 `oil-ui` 外的 10 个目录）同样不在本仓库，需单独备份。
+## settings.json 要点
 
-## 未包含的内容
+- 模型走本机 magpie 网关（`ANTHROPIC_BASE_URL=http://127.0.0.1:3425`），token 已脱敏。
+- `env`：1M 上下文、384K 输出、`ENABLE_TOOL_SEARCH=1`。
+- `modelPicker`：4 个 routing group 选项。
+- `hooks`：见上表。
+- `extraKnownMarketplaces` / `enabledPlugins`：mattpocock。
 
-插件缓存（`~/.claude/plugins/cache`，约 900 MB）、marketplace 克隆（约 240 MB）、`~/.claude/settings.json`（含 API token、代理地址与模型 env）、`~/.cc-switch`（含 provider 密钥）、会话转录、hook 脚本正文和任何 token 都不在本仓库中。
+## 恢复到另一台机器
+
+```bash
+git clone https://github.com/chenhonggang0623-sketch/claude-setup.git
+cd claude-setup
+mkdir -p ~/.claude/{skills,agents,hooks,docs}
+cp -R skills/* ~/.claude/skills/
+cp agents/* ~/.claude/agents/
+cp hooks/* ~/.claude/hooks/ && chmod +x ~/.claude/hooks/*.sh
+cp -R docs/* ~/.claude/docs/
+cp CLAUDE.md ~/.claude/CLAUDE.md
+# 合并前先备份现有的 settings.json
+cp ~/.claude/settings.json ~/.claude/settings.json.bak 2>/dev/null
+cp settings.json ~/.claude/settings.json   # 记得把 <YOUR_GATEWAY_TOKEN> 换成真实值
+# MCP：把 mcp/mcp.json 的 mcpServers 合并进 ~/.claude.json 的 mcpServers
+cp mcp/github-mcp-server-launcher.sh ~/.local/bin/ && chmod +x ~/.local/bin/github-mcp-server-launcher.sh
+```
+
+全局指令文件 `CLAUDE.md`（证据优先、结论先行、诊断不动手、Python 走 `uv run`）见仓库根目录。

@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "plugins": {
+    "mattpocock-skills@mattpocock": [
+      {
+        "scope": "user",
+        "installPath": "/Users/chenhonggang/.claude/plugins/cache/mattpocock/mattpocock-skills/1.3.2",
+        "version": "1.3.2",
+        "installedAt": "2026-12-01T05:46:49.882Z",
+        "lastUpdated": "2026-12-01T05:46:49.882Z",
+        "gitCommitSha": "fe3b143d813e0d9f0b22531e4e4c5f239745d643"
+      }
+    ]
+  }
+}

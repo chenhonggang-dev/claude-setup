@@ -1,0 +1,8 @@
+# 仓库级质量门禁配置（可选）。放在 <repo>/.claude/quality-gate.conf。
+# 不写的话，run-gate.sh 按技术栈自动探测命令。
+
+# 只跑这一条命令（替代自动探测）
+# QG_CMD="npm run typecheck && npm test"
+
+# 单条命令超时（秒），默认 300
+# QG_TIMEOUT=600

@@ -1,0 +1,109 @@
+{
+  "modelPicker": {
+    "options": [
+      {
+        "description": "via magpie",
+        "label": "OpenCodeGoDS专用 · routing group",
+        "model": "group/ocg[1m]"
+      },
+      {
+        "description": "via magpie",
+        "label": "OpenCodeGoDS专用 · routing group (Opus)",
+        "model": "opus"
+      },
+      {
+        "description": "via magpie",
+        "label": "OpenCodeGoDS专用 · routing group (Sonnet)",
+        "model": "sonnet"
+      },
+      {
+        "description": "via magpie",
+        "label": "OpenCodeGoDS专用 · routing group (Haiku)",
+        "model": "haiku"
+      }
+    ],
+    "replaceBuiltInOptions": true
+  },
+  "autoCompactWindow": 272000,
+  "modelSettings": {
+    "group/ocg": {
+      "autoCompactWindow": 1000000
+    },
+    "mythos-magpie-3976532412": {
+      "autoCompactWindow": 1000000
+    }
+  },
+  "env": {
+    "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "384000",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "group/ocg[1m]",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "group/ocg[1m]",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "group/ocg[1m]",
+    "ANTHROPIC_SMALL_FAST_MODEL": "group/ocg[1m]",
+    "CLAUDE_CODE_AUTO_MODE_SERVER": "0",
+    "CLAUDE_CODE_MODEL_CAPABILITIES": "group/ocg=effort,xhigh_effort,max_effort;mythos-magpie-3976532412=effort,xhigh_effort,max_effort",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "1000000",
+    "CLAUDE_CODE_DISABLE_EXPLORE_INHERIT_CAP": "1",
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:3425",
+    "ANTHROPIC_AUTH_TOKEN": "<YOUR_GATEWAY_TOKEN>",
+    "ENABLE_TOOL_SEARCH": "1"
+  },
+  "enableWorkflows": true,
+  "extraKnownMarketplaces": {
+    "mattpocock": {
+      "source": {
+        "source": "github",
+        "repo": "mattpocock/skills"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "mattpocock-skills@mattpocock": true
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.claude/hooks/block-dangerous-git.sh\""
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.claude/hooks/pre-commit-check.sh\"",
+            "timeout": 300
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.claude/hooks/claude-notify.sh\" Stop",
+            "timeout": 10,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.claude/hooks/claude-notify.sh\" Notification",
+            "timeout": 10,
+            "async": true
+          }
+        ]
+      }
+    ]
+  }
+}
