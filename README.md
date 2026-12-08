@@ -105,7 +105,7 @@
 ## 恢复到另一台机器
 
 ```bash
-git clone https://github.com/chenhonggang0623-sketch/claude-setup.git
+git clone https://github.com/chenhonggang-dev/claude-setup.git
 cd claude-setup
 mkdir -p ~/.claude/{skills,commands,agents,hooks,docs}
 cp -R skills/* ~/.claude/skills/
