@@ -1,0 +1,2 @@
+{"mcpServers":{"github":{"command":"bash","args":["-c","true"]}},
+ "projects":{"__PROJECT__":{"mcpServers":{"github":{"command":"bash","args":["-c","true"]}}}}}

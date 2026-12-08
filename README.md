@@ -1,8 +1,8 @@
 # Claude Code 配置快照
 
-本机 Claude Code 的 skill、agent、hook、MCP 与 plugin 配置备份。导出时间 2026-12-06，Claude Code 2.1.336，macOS。
+本机 Claude Code 的 skill、agent、hook、MCP 与 plugin 配置备份。最近同步 2026-12-08，Claude Code 2.1.337，macOS。
 
-当前状态：**18 个本地 skill、1 个本地 agent、3 个 hook、2 个 MCP 服务器、1 个插件市场（mattpocock-skills）**。
+当前状态：**17 个本地 skill、1 个斜杠命令、1 个本地 agent、3 个 hook、2 个 MCP 服务器、1 个插件市场（mattpocock-skills）**。
 
 > 本仓库会整体覆盖旧快照。`settings.json` 中的网关 token 已脱敏为 `<YOUR_GATEWAY_TOKEN>`，其余内容与本机一致。
 
@@ -12,7 +12,8 @@
 .
 ├── CLAUDE.md                     全局指令（回复风格、诊断 vs 执行、编码纪律）
 ├── settings.json                 ~/.claude/settings.json（token 已脱敏）
-├── skills/                       18 个本地 skill（各自含 SKILL.md）
+├── skills/                       17 个本地 skill（各自含 SKILL.md）
+├── commands/config-audit.md      /config-audit 斜杠命令
 ├── agents/comment-sicko.md       本地 agent
 ├── hooks/                        settings.json 里引用的 3 个脚本
 ├── docs/harness/claude-code.md   pstack skill 的 Cursor→Claude Code 映射说明
@@ -30,16 +31,15 @@
 | benchmark-checklist | 在报告或依据性能测量行动前，审查测量是否可信（限流、调参、上限、错误、可重复性、相关性）。 | 自动 |
 | blast-radius | 上线前找出改动在 diff 之外可能破坏什么，并用真实代码证明关键假设。 | 自动 |
 | bro | 把上一条消息用大白话复述，去掉术语。 | 手动 `/bro` |
+| config-audit | 排查当前项目的 Claude Code 配置：哪些生效、哪些失效、哪些有风险，每条给触发条件、后果和一行修复。只读。 | 手动 `/config-audit` |
 | correct | 找出 agent 在本仓库反复犯的错，用架构/类型/lint 让每个错不可能再犯。 | 自动 |
 | dispatching-parallel-agents | 面对 2 个以上无共享状态的独立任务时并行分派。 | 自动 |
 | finishing-a-development-branch | 实现完成、测试通过后，决定如何合并/收尾。 | 自动 |
-| git-guardrails-claude-code | 配置 hook 阻止危险 git 命令（push、reset --hard、clean、branch -D 等）。 | 手动 |
-| in-your-own-words | 用自己的话复述用户目标与要解决的问题。 | 手动 `/in-your-own-words` |
+| in-your-own-words | 用自己的话复述用户目标、约束与已定决策。 | 手动 `/in-your-own-words` |
 | ketchup | 用大白话和小图示补上用户上条消息以来发生的变化，并列出等待用户处理的事项。 | 手动 `/ketchup` |
 | no-comments | 召唤 Comment Sicko，修复被接受的发现，并为声称的约束提供代码化表达。 | 手动 |
 | quality-gate | 对本次改动做质量门禁：先跑机器检查拿证据，再判断测试假绿、失败路径、契约与回滚，给 PASS/FAIL/NEED_HUMAN。 | 手动 |
 | receiving-code-review | 收到代码评审意见、实施建议前使用，要求技术严谨。 | 自动 |
-| setup-pre-commit | 配置 Husky pre-commit + lint-staged(Prettier) + 类型检查 + 测试。 | 手动 |
 | show-me-your-work | 为长时间/无人值守的工作保留可审阅的决策轨迹（TSV：决策、原因、证据、结果）。 | 自动 |
 | unslop | 去掉写作中的 AI 腔。 | 手动 |
 | using-git-worktrees | 开始需要隔离的特性开发或执行实现计划前，确保有独立 worktree。 | 自动 |
@@ -51,6 +51,14 @@
 | Agent | 说明 |
 |---|---|
 | comment-sicko | 极端反注释的审查者：删除叙述性注释、被注释掉的死代码、绕过式说明，只保留法律头、外部依赖强制的非显然行为、`// prettier-ignore`、公开 API 契约文档、解释约束的 issue/RFC 链接。 |
+
+## 斜杠命令
+
+| 命令 | 文件 | 作用 |
+|---|---|---|
+| `/config-audit` | `commands/config-audit.md` | 触发 `config-audit` skill，对当前目录做一次只读的 Claude 配置体检，在终端打印 `结论: 安全 / 有风险 / 需人工`。 |
+
+`config-audit` skill 结构：`SKILL.md`（判定流程与输出格式）、`reference/precedence.md`（配置层级优先级）、`scripts/audit.py`（纯标准库的确定性检查）、`rules/`（16 条规则，每条带最小坏配置 fixture）、`rules/fixtures/`（规则自测样例）。
 
 ## Hook
 
@@ -99,8 +107,9 @@
 ```bash
 git clone https://github.com/chenhonggang0623-sketch/claude-setup.git
 cd claude-setup
-mkdir -p ~/.claude/{skills,agents,hooks,docs}
+mkdir -p ~/.claude/{skills,commands,agents,hooks,docs}
 cp -R skills/* ~/.claude/skills/
+cp commands/* ~/.claude/commands/
 cp agents/* ~/.claude/agents/
 cp hooks/* ~/.claude/hooks/ && chmod +x ~/.claude/hooks/*.sh
 cp -R docs/* ~/.claude/docs/
