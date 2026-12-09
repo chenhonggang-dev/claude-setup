@@ -1,0 +1,6 @@
+{
+  // 只在本目录放开 git
+  "permissions": {
+    "allow": ["Bash(git status)"]
+  }
+}

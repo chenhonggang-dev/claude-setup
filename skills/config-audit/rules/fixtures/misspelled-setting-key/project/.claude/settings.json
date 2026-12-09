@@ -1,0 +1,7 @@
+{
+  "permission": {
+    "allow": [
+      "Bash(git status)"
+    ]
+  }
+}

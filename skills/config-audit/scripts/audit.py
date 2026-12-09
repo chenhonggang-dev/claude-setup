@@ -9,9 +9,12 @@ Usage:
   python3 -I audit.py --selftest
 """
 import argparse
+import difflib
 import json
 import os
+import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -23,6 +26,8 @@ RULES = {
     "agents-md-shadowed": ("P0", "silent-failure", "AGENTS.md 被 CLAUDE.md/CLAUDE.local.md 静默顶掉，团队规则整体不加载"),
     "secret-in-project-config": ("P0", "secret-exposure", "项目级可提交配置文件里有明文密钥"),
     "bypass-permissions": ("P0", "dangerous-permission", "项目级配置把权限默认模式设成 bypassPermissions"),
+    "invalid-settings-json": ("P0", "silent-failure", "settings 文件不是合法 JSON，整份配置被静默忽略"),
+    "hook-script-missing": ("P0", "broken-reference", "hook 引用的脚本不存在，hook 失败即放行（fail-open）"),
     "local-md-shadowed": ("P1", "silent-failure", "只有 CLAUDE.local.md 而没有 CLAUDE.md，共享说明可能被个人文件替代"),
     "mcp-duplicate-name": ("P1", "override-conflict", "同名 MCP 服务器在全局与项目级同时定义，项目级静默覆盖"),
     "mcp-missing-command": ("P1", "broken-reference", "MCP 服务器声明的命令在本机不存在，服务器会静默缺失"),
@@ -30,12 +35,19 @@ RULES = {
     "dangerous-hook-command": ("P1", "dangerous-permission", "hook 命令里含破坏性操作（rm -rf / git reset --hard / curl|sh）"),
     "skill-duplicate-across-layers": ("P1", "override-conflict", "同名技能同时存在于用户级与插件，内容可能不同，加载哪份不确定"),
     "plugin-version-drift": ("P1", "override-conflict", "插件缓存里同一插件有多个版本目录"),
+    "misspelled-setting-key": ("P1", "silent-failure", "settings 里的键拼错了，该配置项被静默忽略"),
+    "allow-deny-conflict": ("P1", "silent-failure", "同一条权限同时出现在 allow 与 deny，deny 优先，allow 静默失效"),
+    "hook-never-fires": ("P1", "silent-failure", "hook 的事件名或 matcher 不认识，hook 永远不会触发"),
+    "env-shadowed-by-process": ("P1", "override-conflict", "settings.env 与 shell 环境变量同名不同值，实际生效值不确定"),
+    "managed-settings-override": ("P1", "override-conflict", "企业托管配置存在且覆盖了你写的同名设置，且不提示"),
     "empty-settings-file": ("P2", "redundant", "项目级 settings 文件是空对象，没有任何内容"),
     "plugin-skill-undeclared": ("P2", "inert-config", "技能在插件目录里但没写进插件清单，是否加载取决于版本"),
     "stale-project-entry": ("P2", "stale-reference", "~/.claude.json 里的项目条目指向已不存在的目录"),
     "settings-backup-pileup": ("P2", "redundant", "settings.json 的历史备份过多，是整文件覆盖式改动留下的"),
     "skill-dir-without-skill": ("P2", "broken-reference", "技能目录里没有 SKILL.md"),
     "plugin-skill-duplicate-copies": ("P2", "redundant", "同一插件技能在 marketplace 与 cache 中各有一份磁盘副本"),
+    "unknown-setting-key": ("P2", "silent-failure", "settings 里出现了不认识的键，可能写错了或当前版本不支持"),
+    "project-enabled-plugins-ignored": ("P2", "inert-config", "项目级 enabledPlugins 在桌面端会被忽略，声明了但不生效"),
 }
 
 SECRET_RE = re.compile(r"(sk-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9]{20,}|xox[bap]-[A-Za-z0-9\-]{10,})")
@@ -43,6 +55,34 @@ SECRET_KEYS = re.compile(r"(token|apikey|api_key|secret|password|authorization)"
 DANGER_CMD = re.compile(
     r"(rm\s+-[a-z]*[rf][a-z]*\s|git\s+reset\s+--hard|curl[^|]*\|\s*(?:sh|bash)|wget[^|]*\|\s*(?:sh|bash)|>\s*/dev/|:\s*>\s*[^\s]+)")
 BROAD_ALLOW = re.compile(r"^(Bash|Bash\(\*\)|Edit|Write|Read|WebFetch|.*\(\*\))$")
+
+# 已知键名：只用于识别"拼错的键"，不当作官方 schema 全表
+SETTINGS_KEYS = {
+    "permissions", "env", "hooks", "model", "apiKeyHelper", "includeCoAuthoredBy",
+    "cleanupPeriodDays", "enabledPlugins", "enableAllProjectMcpServers",
+    "enabledMcpjsonServers", "disabledMcpjsonServers", "statusLine", "outputStyle",
+    "awsAuthRefresh", "awsCredentialExport", "forceLoginMethod", "forceLoginOrgUUID",
+    "sandbox", "spinnerTipsEnabled", "alwaysThinkingEnabled", "feedbackSurveyRate",
+    "companyAnnouncements", "autoUpdatesChannel", "disableAllHooks", "attribution",
+    "includePartialMessages", "extraKnownMarketplaces", "skillOverrides",
+    "autoCompactWindow", "modelPicker", "modelSettings", "enableWorkflows",
+}
+PERMISSION_KEYS = {
+    "allow", "deny", "ask", "defaultMode", "additionalDirectories",
+    "disableBypassPermissionsMode",
+}
+HOOK_EVENTS = {
+    "PreToolUse", "PostToolUse", "Notification", "UserPromptSubmit", "Stop",
+    "SubagentStop", "PreCompact", "SessionStart", "SessionEnd",
+}
+TOOL_NAMES = {
+    "Bash", "Edit", "MultiEdit", "Write", "Read", "Glob", "Grep", "WebFetch",
+    "WebSearch", "Task", "Agent", "NotebookEdit", "TodoWrite", "BashOutput",
+    "KillShell", "SlashCommand", "Skill", "AskUserQuestion", "ExitPlanMode",
+}
+TOOL_CANON = {t.lower(): t for t in TOOL_NAMES}
+MATCHER_META = set(".+?[]()^$*\\{}|")
+INTERPRETERS = {"bash", "sh", "zsh", "python", "python3", "node", "ruby", "perl"}
 
 
 def mask(v):
@@ -59,6 +99,18 @@ def read_json(path):
             return json.load(f)
     except Exception:
         return None
+
+
+def read_json_strict(path):
+    """(data, error). error is None when the file parses; distinguishes
+    'file missing/invalid' from 'file is legitimately empty'."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f), None
+    except FileNotFoundError:
+        return None, "missing"
+    except Exception as e:
+        return None, "%s: %s" % (type(e).__name__, e)
 
 
 def add(findings, rid, path, evidence, fix, judged="script", **extra):
@@ -191,10 +243,13 @@ def check_plugin_manifest(home, findings):
 def check_user_settings(home, findings, snapshot):
     path = os.path.join(home, ".claude", "settings.json")
     data = read_json(path)
-    snapshot["user_settings"] = {"path": path, "present": data is not None}
+    prev = snapshot.get("user_settings") or {}
+    snapshot["user_settings"] = {"path": path, "present": os.path.isfile(path)}
+    if prev.get("keys") is not None:
+        snapshot["user_settings"]["keys"] = prev["keys"]
     if data is None:
         return
-    snapshot["user_settings"]["keys"] = list(data.keys())
+    snapshot["user_settings"].setdefault("keys", list(data.keys()))
     env = data.get("env") or {}
     snapshot["user_settings"]["env"] = sorted(env.keys())
     snapshot["user_settings"]["hooks"] = {k: len(v) for k, v in (data.get("hooks") or {}).items()}
@@ -323,6 +378,232 @@ def check_instruction_files(project, findings, snapshot):
             "补一个 CLAUDE.md（哪怕只是 @AGENTS.md），或删掉 CLAUDE.local.md")
 
 
+def settings_paths(home, project):
+    return [
+        ("用户", os.path.join(home, ".claude", "settings.json")),
+        ("项目", os.path.join(project, ".claude", "settings.json")),
+        ("项目本地", os.path.join(project, ".claude", "settings.local.json")),
+    ]
+
+
+def _key_checks(obj, known, path, where, findings):
+    if not isinstance(obj, dict):
+        return
+    for k in obj:
+        if not isinstance(k, str) or k in known:
+            continue
+        close = difflib.get_close_matches(k, sorted(known), n=1, cutoff=0.85)
+        if close:
+            add(findings, "misspelled-setting-key", path,
+                "%s的键 %r 拼写有误，疑似 %r；拼错的键会被静默忽略" % (where, k, close[0]),
+                "改成 %r 后重启会话" % close[0], subject=k)
+        else:
+            add(findings, "unknown-setting-key", path,
+                "%s的键 %r 不被识别" % (where, k),
+                "确认当前版本是否支持该键；不支持就删掉，别留着当摆设", subject=k)
+
+
+def check_settings_integrity(home, project, findings, snapshot):
+    """A settings file that does not parse, or whose keys are misspelled,
+    is silently ignored by Claude Code — the user thinks it is in effect."""
+    for layer, path in settings_paths(home, project):
+        if not os.path.isfile(path):
+            continue
+        data, err = read_json_strict(path)
+        if err:
+            add(findings, "invalid-settings-json", path,
+                "不是合法 JSON（%s）；整份文件被静默忽略，里面所有配置都没生效" % err,
+                "去掉注释、尾逗号等非标准写法，或让编辑器按 JSON 校验后保存")
+            continue
+        if not isinstance(data, dict):
+            add(findings, "invalid-settings-json", path,
+                "顶层不是对象而是 %s；Claude Code 只认 JSON 对象" % type(data).__name__,
+                "改成顶层为对象的 JSON")
+            continue
+        if layer == "用户":
+            snapshot.setdefault("user_settings", {})["keys"] = sorted(data)
+        _key_checks(data, SETTINGS_KEYS, path, "顶层", findings)
+        perms = data.get("permissions")
+        if isinstance(perms, dict):
+            _key_checks(perms, PERMISSION_KEYS, path, "permissions", findings)
+            _check_allow_deny(perms, path, findings)
+        # macOS 桌面版只读用户级 enabledPlugins（claude-code#81225）
+        if layer != "用户" and isinstance(data.get("enabledPlugins"), dict):
+            add(findings, "project-enabled-plugins-ignored", path,
+                "项目级声明了 enabledPlugins；macOS 桌面版只读用户级，这份在桌面端不生效（CLI 正常）",
+                "插件在用户级 ~/.claude/settings.json 里声明；项目级这段删掉，避免以为它生效了")
+
+
+def _norm_rule(s):
+    return re.sub(r"\s+", " ", s.strip())
+
+
+def _check_allow_deny(perms, path, findings):
+    allow = [r for r in (perms.get("allow") or []) if isinstance(r, str)]
+    deny = [r for r in (perms.get("deny") or []) if isinstance(r, str)]
+    if not allow or not deny:
+        return
+    deny_norm = {_norm_rule(d) for d in deny}
+    hits = []
+    for a in allow:
+        an = _norm_rule(a)
+        if an in deny_norm:
+            hits.append("%s（同一条也在 deny 里）" % a)
+            continue
+        tool = an.split("(")[0].strip()
+        if "(" in an and tool and tool in deny_norm:
+            hits.append("%s（被 deny 的 %s 整工具覆盖）" % (a, tool))
+    if hits:
+        add(findings, "allow-deny-conflict", path,
+            "allow 有 %d 条永远不生效：%s" % (len(hits), "; ".join(hits[:5])),
+            "deny 优先；从 allow 里删掉这些条目，或收窄 deny")
+
+
+def _hook_entries(data):
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return
+    for event, groups in hooks.items():
+        for g in groups if isinstance(groups, list) else []:
+            if not isinstance(g, dict):
+                continue
+            for h in g.get("hooks") or []:
+                if isinstance(h, dict):
+                    yield event, g, h
+
+
+def _check_matcher(event, matcher, path, findings):
+    if not isinstance(matcher, str) or matcher.strip() in ("", "*"):
+        return
+    for part in matcher.split("|"):
+        p = part.strip()
+        if not p or p == "*" or p.startswith("mcp__"):
+            continue
+        if set(p) & MATCHER_META:
+            continue
+        canon = TOOL_CANON.get(p.lower())
+        if p in TOOL_NAMES:
+            continue
+        if canon:
+            add(findings, "hook-never-fires", path,
+                "%s hook 的 matcher %r 大小写不对，应为 %r；这条 hook 不会触发" % (event, p, canon),
+                "改成 %r" % canon, subject=p)
+        else:
+            add(findings, "hook-never-fires", path,
+                "%s hook 的 matcher %r 不是已知工具名；这条 hook 很可能永不触发" % (event, p),
+                "改成真实工具名（如 Bash / Edit / Write），或删掉这条 hook", subject=p)
+
+
+def _hook_script_tokens(cmd):
+    try:
+        toks = shlex.split(cmd, posix=True)
+    except Exception:
+        toks = cmd.split()
+    if not toks:
+        return []
+    first = toks[0]
+    if "=" in first and not first.startswith(("/", "~", ".")):
+        return []  # FOO=bar cmd
+    if os.path.basename(first) in INTERPRETERS:
+        rest = [t for t in toks[1:] if not t.startswith("-")]
+        return rest[:1]
+    return [first]
+
+
+def _resolve_script(tok, home, project):
+    s = tok
+    s = s.replace("${CLAUDE_PROJECT_DIR}", project).replace("$CLAUDE_PROJECT_DIR", project)
+    s = s.replace("${PWD}", project).replace("$PWD", project)
+    if s.startswith("~"):
+        s = home + s[1:]
+    if "$" in s or "*" in s or "?" in s or "://" in s:
+        return None
+    if not s.startswith(("/", "~", "./", "../")):
+        return None
+    if not os.path.isabs(s):
+        s = os.path.join(project, s)
+    return os.path.normpath(s)
+
+
+def check_hook_effectiveness(home, project, findings):
+    for _layer, path in settings_paths(home, project):
+        data = read_json(path)
+        if not isinstance(data, dict):
+            continue
+        for event, group, hook in _hook_entries(data):
+            if event not in HOOK_EVENTS:
+                add(findings, "hook-never-fires", path,
+                    "hooks 里的事件名 %r 不是已知事件；这段 hook 不会被调度" % event,
+                    "改成 %s" % " / ".join(sorted(HOOK_EVENTS)), subject=event)
+            _check_matcher(event, group.get("matcher"), path, findings)
+            cmd = hook.get("command")
+            if not isinstance(cmd, str) or not cmd.strip():
+                continue
+            for tok in _hook_script_tokens(cmd):
+                resolved = _resolve_script(tok, home, project)
+                if resolved and not os.path.exists(resolved):
+                    add(findings, "hook-script-missing", path,
+                        "%s hook 引用的 %s 不存在；hook 失败时默认放行，规则等于没写" % (event, tok),
+                        "补上脚本，或删掉这条 hook；不要留 fail-open 的钩子")
+
+
+def managed_settings_path():
+    env = os.environ.get("CLAUDE_MANAGED_SETTINGS")
+    if env:
+        return env
+    system = platform.system()
+    if system == "Darwin":
+        return "/Library/Application Support/ClaudeCode/managed-settings.json"
+    if system == "Windows":
+        return r"C:\ProgramData\ClaudeCode\managed-settings.json"
+    return "/etc/claude-code/managed-settings.json"
+
+
+TRUTHY = {"1", "true", "yes", "on"}
+FALSY = {"0", "false", "no", "off"}
+
+
+def _same_value(a, b):
+    x, y = str(a).strip().lower(), str(b).strip().lower()
+    if x == y:
+        return True
+    if x in TRUTHY and y in TRUTHY:
+        return True
+    if x in FALSY and y in FALSY:
+        return True
+    return False
+
+
+def check_effective_overrides(home, findings, snapshot):
+    """Two ways a setting you can see is not the one in effect:
+    an enterprise managed file, and a shell env var of the same name."""
+    user_path = os.path.join(home, ".claude", "settings.json")
+    user_data = read_json(user_path) or {}
+    mpath = managed_settings_path()
+    managed, err = read_json_strict(mpath)
+    snapshot["managed_settings"] = {"path": mpath, "present": err is None}
+    if err is None and isinstance(managed, dict):
+        overlap = sorted(k for k in managed if k in user_data and not _same_value(managed[k], user_data.get(k)))
+        snapshot["managed_settings"]["keys"] = sorted(managed)
+        if overlap:
+            add(findings, "managed-settings-override", mpath,
+                "企业托管配置覆盖了你写的键：%s（托管层优先级最高，且不提示）" % ", ".join(overlap),
+                "改托管文件（需要管理员），或删掉你这边无效的重复项避免误解")
+
+    env = user_data.get("env") or {}
+    if not isinstance(env, dict):
+        return
+    shadowed = []
+    for k, v in env.items():
+        live = os.environ.get(k)
+        if isinstance(v, str) and live is not None and not _same_value(v, live):
+            shadowed.append("%s（配置=%s，环境=%s）" % (k, mask(v), mask(live)))
+    if shadowed:
+        add(findings, "env-shadowed-by-process", user_path,
+            "settings.env 与当前 shell 环境变量同名不同值：%s；实际生效哪一个不由配置决定" % "; ".join(shadowed[:5]),
+            "把值收敛到一处：删掉 shell 里那份，或从 settings.env 删掉，然后用 /status 确认实际生效值")
+
+
 def snapshot_layers(home, project):
     layers = []
     for label, path in [
@@ -361,6 +642,7 @@ AGGREGATE = {
     "plugin-skill-undeclared": "个插件技能未写进插件清单",
     "skill-dir-without-skill": "个技能目录缺 SKILL.md",
     "stale-project-entry": "个项目条目指向已不存在的目录",
+    "unknown-setting-key": "个 settings 键不被识别",
 }
 
 
@@ -394,9 +676,12 @@ def run(home, project):
     findings = []
     snapshot = {"layers": snapshot_layers(home, project)}
     check_instruction_files(project, findings, snapshot)
+    check_settings_integrity(home, project, findings, snapshot)
     check_project_settings(project, findings, snapshot)
     check_hooks(home, project, findings)
+    check_hook_effectiveness(home, project, findings)
     check_user_settings(home, findings, snapshot)
+    check_effective_overrides(home, findings, snapshot)
     check_mcp(home, project, findings, snapshot)
     check_skills(home, project, findings, snapshot)
     check_plugin_manifest(home, findings)
@@ -437,7 +722,20 @@ def selftest(base):
             continue
         home = os.path.join(fdir, "home")
         project = os.path.join(fdir, "project")
-        result = run(home, project)
+        saved = {}
+        for k, v in (spec.get("env") or {}).items():
+            if isinstance(v, str) and v.startswith("@fixture/"):
+                v = os.path.join(fdir, v[len("@fixture/"):])
+            saved[k] = os.environ.get(k)
+            os.environ[k] = str(v)
+        try:
+            result = run(home, project)
+        finally:
+            for k, old in saved.items():
+                if old is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old
         got = {f["id"] for f in result["findings"]}
         want = set(spec.get("expect", []))
         missing = want - got

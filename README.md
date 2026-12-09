@@ -31,7 +31,7 @@
 | benchmark-checklist | 在报告或依据性能测量行动前，审查测量是否可信（限流、调参、上限、错误、可重复性、相关性）。 | 自动 |
 | blast-radius | 上线前找出改动在 diff 之外可能破坏什么，并用真实代码证明关键假设。 | 自动 |
 | bro | 把上一条消息用大白话复述，去掉术语。 | 手动 `/bro` |
-| config-audit | 排查当前项目的 Claude Code 配置：哪些生效、哪些失效、哪些有风险，每条给触发条件、后果和一行修复。只读。 | 手动 `/config-audit` |
+| config-audit | 排查当前项目的 Claude Code 配置：哪些生效、哪些失效、哪些有风险，每条给触发条件、后果和一行修复。25 条规则（JSON 非法、键拼错、allow 被 deny 顶掉、hook 脚本缺失/永不触发、env 被 shell 覆盖、企业托管覆盖、桌面端忽略项目级插件等），规则说明见 `skills/config-audit/rules/`。只读。 | 手动 `/config-audit` |
 | correct | 找出 agent 在本仓库反复犯的错，用架构/类型/lint 让每个错不可能再犯。 | 自动 |
 | dispatching-parallel-agents | 面对 2 个以上无共享状态的独立任务时并行分派。 | 自动 |
 | finishing-a-development-branch | 实现完成、测试通过后，决定如何合并/收尾。 | 自动 |

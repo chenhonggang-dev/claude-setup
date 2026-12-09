@@ -1,0 +1,8 @@
+{
+  "expect": [
+    "managed-settings-override"
+  ],
+  "env": {
+    "CLAUDE_MANAGED_SETTINGS": "@fixture/managed/managed-settings.json"
+  }
+}

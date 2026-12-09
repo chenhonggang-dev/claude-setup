@@ -1,0 +1,8 @@
+{
+  "expect": [
+    "env-shadowed-by-process"
+  ],
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://b.example"
+  }
+}

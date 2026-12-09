@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git status)",
+      "Read(./docs/**)"
+    ],
+    "deny": [
+      "Bash",
+      "Write(./secrets/**)"
+    ]
+  }
+}

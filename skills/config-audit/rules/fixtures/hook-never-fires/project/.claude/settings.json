@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PreTooluse": [
+      {
+        "matcher": "bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo ok"
+          }
+        ]
+      }
+    ]
+  }
+}

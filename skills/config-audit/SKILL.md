@@ -16,7 +16,7 @@ disable-model-invocation: true
 python3 -I ~/.claude/skills/config-audit/scripts/audit.py --project "$(pwd)" --json
 ```
 
-脚本输出 JSON，包含 `meta`、`snapshot`、`findings`、`unknown`、`summary`。
+脚本输出 JSON，包含 `meta`、`snapshot`、`findings`、`unknown`、`summary`。共 25 条规则，每条的定义、判定方法与现象来源见 `rules/<规则id>.md`。
 如果脚本报错或 python3 不存在，直接说明哪个步骤失败、失败原因，然后停止，不要用猜测填充。
 
 **第 2 步：补语义检查（脚本判不了的）**
@@ -28,6 +28,7 @@ python3 -I ~/.claude/skills/config-audit/scripts/audit.py --project "$(pwd)" --j
 - **说明文件自相矛盾**：`~/.claude/CLAUDE.md`、项目 `CLAUDE.md`/`AGENTS.md` 之间，对同一件事（提交规范、分支策略、工具偏好）是否给出两套说法；哪一套实际生效。
 - **引用过期**：说明文件里提到的文件、技能、命令、路径是否真实存在。
 - **env 与实际不符**：`settings.json` 的 `env` 是否指向不存在的模型组、失效的地址，或与当前 Claude Code 版本不兼容的开关。
+- **声明了 ≠ 生效（运行期）**：静态检查只能证明"配了"，证明不了"拦得住"。凡是 hook 声称拦截某类操作、allow 声称允许某条命令的，一律放进「未判定」，并写清验证方式：实际执行一次那条命令看是否被拦；用 `/status` 看实际生效值；开 hooks 调试输出确认 hook 有没有被调度。不要把"配置存在"写成"规则生效"。
 
 **第 3 步：合并、排序、打印**
 
