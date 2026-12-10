@@ -10,6 +10,7 @@ Usage:
 """
 import argparse
 import difflib
+import hashlib
 import json
 import os
 import platform
@@ -18,6 +19,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from datetime import datetime
 
 SEV = {"P0": 0, "P1": 1, "P2": 2}
 
@@ -40,6 +42,12 @@ RULES = {
     "hook-never-fires": ("P1", "silent-failure", "hook 的事件名或 matcher 不认识，hook 永远不会触发"),
     "env-shadowed-by-process": ("P1", "override-conflict", "settings.env 与 shell 环境变量同名不同值，实际生效值不确定"),
     "managed-settings-override": ("P1", "override-conflict", "企业托管配置存在且覆盖了你写的同名设置，且不提示"),
+    "ask-inert-in-auto-mode": ("P0", "silent-failure", "auto/bypass 模式下 permissions.ask 永不弹确认，本该拦下的命令被直接放行"),
+    "settings-mutated-since-baseline": ("P1", "drift", "与上次记录基线比，settings 被改过；不是你改的就是有工具在写"),
+    "remote-settings-conflict": ("P1", "override-conflict", "服务端托管配置缓存与你本地 settings 同名不同值，谁生效取决于入口"),
+    "file-rules-miss-mcp-tools": ("P2", "inert-config", "Read/Edit/Write 的 deny/ask 文件规则不作用于 MCP 工具，可被绕过"),
+    "launcher-settings-override": ("P2", "override-conflict", "云会话只读 launcher-settings.json 的 autoMode/权限，用户级那份不生效"),
+    "hook-never-blocks": ("P2", "inert-config", "PreToolUse hook 脚本里没有任何拦截路径，跑了也不会拦"),
     "empty-settings-file": ("P2", "redundant", "项目级 settings 文件是空对象，没有任何内容"),
     "plugin-skill-undeclared": ("P2", "inert-config", "技能在插件目录里但没写进插件清单，是否加载取决于版本"),
     "stale-project-entry": ("P2", "stale-reference", "~/.claude.json 里的项目条目指向已不存在的目录"),
@@ -66,14 +74,30 @@ SETTINGS_KEYS = {
     "companyAnnouncements", "autoUpdatesChannel", "disableAllHooks", "attribution",
     "includePartialMessages", "extraKnownMarketplaces", "skillOverrides",
     "autoCompactWindow", "modelPicker", "modelSettings", "enableWorkflows",
+    # 以下键名取自本机 ~/.claude/cache/changelog.md 里明确提到的 settings 键，
+    # 用来避免把真实支持的键误判成「拼错/不认识」
+    "autoMode", "worktree", "language", "environmentVariables", "spinnerVerbs",
+    "plansDirectory", "includeGitInstructions", "workflowSizeGuideline",
+    "wheelScrollAccelerationEnabled", "vimInsertModeRemaps", "tui", "timeZone",
+    "taskOutputMaxChars", "subagentPromptCacheTtl", "spinnerTipsOverride",
+    "spellcheck", "showTurnDuration", "prefersReducedMotion", "prUrlTemplate",
+    "modelOverrides", "maxProseWidth", "maxEffortLevel", "macOptionClickForcesSelection",
+    "keybindingFlavor", "footerLinksRegexes", "fileSuggestion", "feedbackDrafts",
+    "fallbackModel", "emojiCompletionEnabled", "effortLevel", "disableSkillShellExecution",
+    "disableRemoteControl", "disableDeepLinkRegistration", "disableBundledSkills",
+    "dialogExpiry", "desktopSessionCleanupPeriodDays", "deniedMcpServers",
 }
 PERMISSION_KEYS = {
     "allow", "deny", "ask", "defaultMode", "additionalDirectories",
     "disableBypassPermissionsMode",
 }
+# 实测存在于 2.1.33x 的事件；PermissionRequest / InstructionsLoaded 等漏一个
+# 就会把合法 hook 误报成「永不触发」，所以按 changelog 全量对齐
 HOOK_EVENTS = {
-    "PreToolUse", "PostToolUse", "Notification", "UserPromptSubmit", "Stop",
-    "SubagentStop", "PreCompact", "SessionStart", "SessionEnd",
+    "PreToolUse", "PostToolUse", "PermissionRequest", "Notification",
+    "UserPromptSubmit", "Stop", "SubagentStop", "SubagentStart",
+    "PreCompact", "PostCompact", "SessionStart", "SessionEnd",
+    "InstructionsLoaded", "ConfigChange", "WorktreeCreate", "WorktreeRemove",
 }
 TOOL_NAMES = {
     "Bash", "Edit", "MultiEdit", "Write", "Read", "Glob", "Grep", "WebFetch",
@@ -113,11 +137,11 @@ def read_json_strict(path):
         return None, "%s: %s" % (type(e).__name__, e)
 
 
-def add(findings, rid, path, evidence, fix, judged="script", **extra):
+def add(findings, rid, path, evidence, fix, judged="script", severity=None, **extra):
     sev, cat, _ = RULES[rid]
     item = {
         "id": rid,
-        "severity": sev,
+        "severity": severity or sev,
         "category": cat,
         "judged_by": judged,
         "path": path,
@@ -355,6 +379,8 @@ def check_mcp(home, project, findings, snapshot):
             add(findings, "mcp-missing-command", user_path,
                 "MCP 服务器 %s 的命令 %s 不在 PATH 中" % (name, cmd),
                 "安装该命令，或从配置里删掉这个服务器")
+    all_servers = set(global_servers) | set(project_servers)
+    _mcp_file_rule_gap(home, project, all_servers, findings)
     for p, v in (data.get("projects") or {}).items():
         if not os.path.isdir(p):
             add(findings, "stale-project-entry", user_path,
@@ -427,6 +453,7 @@ def check_settings_integrity(home, project, findings, snapshot):
         if isinstance(perms, dict):
             _key_checks(perms, PERMISSION_KEYS, path, "permissions", findings)
             _check_allow_deny(perms, path, findings)
+            _check_ask_under_mode(perms, path, findings)
         # macOS 桌面版只读用户级 enabledPlugins（claude-code#81225）
         if layer != "用户" and isinstance(data.get("enabledPlugins"), dict):
             add(findings, "project-enabled-plugins-ignored", path,
@@ -457,6 +484,63 @@ def _check_allow_deny(perms, path, findings):
         add(findings, "allow-deny-conflict", path,
             "allow 有 %d 条永远不生效：%s" % (len(hits), "; ".join(hits[:5])),
             "deny 优先；从 allow 里删掉这些条目，或收窄 deny")
+
+
+def _check_ask_under_mode(perms, path, findings):
+    """auto / bypassPermissions 模式下 ask 规则不会弹确认（claude-code#83766）。
+    写下来的「先问我」在运行时不执行，破坏性命令直接放行。"""
+    ask = [r for r in (perms.get("ask") or []) if isinstance(r, str)]
+    if not ask:
+        return
+    mode = str(perms.get("defaultMode", "")).strip().lower()
+    if mode == "auto":
+        add(findings, "ask-inert-in-auto-mode", path,
+            "defaultMode=\"auto\" 下 %d 条 ask 规则永不弹确认，匹配的命令被直接放行：%s"
+            % (len(ask), "; ".join(ask[:4])),
+            "auto 模式下 deny 仍然有效：把必须拦的命令搬进 permissions.deny；只想确认的，把 defaultMode 改回 \"default\"")
+    elif mode in ("bypasspermissions", "bypass"):
+        add(findings, "ask-inert-in-auto-mode", path,
+            "defaultMode=bypassPermissions 下 %d 条 ask 规则永不弹窗：%s"
+            % (len(ask), "; ".join(ask[:4])),
+            "bypass 模式等于关掉所有确认；把要拦的命令写进 permissions.deny，或去掉 bypass")
+
+
+FILE_TOOL_RULE = re.compile(r"^(Read|Edit|MultiEdit|Write)\((.+)\)$")
+SENSITIVE_PATH = re.compile(
+    r"(\.env|\.ssh|id_rsa|id_ed25519|credential|secret|\.aws|\.npmrc|\.pem|\.p12|key)", re.I)
+
+
+def _mcp_file_rule_gap(home, project, servers, findings):
+    """Read/Edit/Write 的 deny/ask 规则只管内置文件工具，不管 MCP 工具
+    （claude-code#112787）。配了文件类 MCP 服务器时，这些规则是可以绕过去的。"""
+    if not servers:
+        return
+    hits, sensitive, where = [], [], None
+    for _layer, path in settings_paths(home, project):
+        data = read_json(path)
+        if not isinstance(data, dict):
+            continue
+        perms = data.get("permissions") or {}
+        for bucket in ("deny", "ask"):
+            for rule in perms.get(bucket) or []:
+                m = FILE_TOOL_RULE.match(rule.strip()) if isinstance(rule, str) else None
+                if not m:
+                    continue
+                target = m.group(2)
+                if "/" not in target and "." not in target:
+                    continue
+                hits.append(rule)
+                where = where or path
+                if SENSITIVE_PATH.search(target):
+                    sensitive.append(rule)
+    if not hits:
+        return
+    sev = "P1" if sensitive else "P2"
+    add(findings, "file-rules-miss-mcp-tools", where,
+        "%s 这类文件规则不作用于 MCP 工具；你配了 %d 个 MCP 服务器（%s），MCP 的文件读写工具可以绕过它"
+        % (", ".join(hits[:4]), len(servers), ", ".join(sorted(servers)[:4])),
+        "把关键路径也写进 MCP 服务器自己的允许目录（如 filesystem 的 args），或停用不需要的文件类 MCP；别把 deny 当唯一防线",
+        severity=sev)
 
 
 def _hook_entries(data):
@@ -539,12 +623,32 @@ def check_hook_effectiveness(home, project, findings):
             cmd = hook.get("command")
             if not isinstance(cmd, str) or not cmd.strip():
                 continue
+            resolved_paths = []
             for tok in _hook_script_tokens(cmd):
                 resolved = _resolve_script(tok, home, project)
                 if resolved and not os.path.exists(resolved):
                     add(findings, "hook-script-missing", path,
                         "%s hook 引用的 %s 不存在；hook 失败时默认放行，规则等于没写" % (event, tok),
                         "补上脚本，或删掉这条 hook；不要留 fail-open 的钩子")
+                elif resolved:
+                    resolved_paths.append(resolved)
+            if event == "PreToolUse" and (hook.get("type") or "command") == "command":
+                for sp in resolved_paths:
+                    if not _hook_can_block(sp):
+                        add(findings, "hook-never-blocks", sp,
+                            "这条 PreToolUse hook 脚本里没有任何拦截路径（无 exit 2、无 permissionDecision/deny）；它会跑，但永远放行",
+                            "确认它只是记录用；如果是想拦命令，补上 exit 2 或 permissionDecision: deny，并实际执行一次被拦命令验证")
+
+
+def _hook_can_block(script_path):
+    """静态判断：hook 脚本有没有可能拦下调用。
+    只有 exit 2 或 permissionDecision/deny 输出才会阻断，其余退出码一律放行。"""
+    try:
+        with open(script_path, "r", encoding="utf-8", errors="ignore") as f:
+            src = f.read(262144)
+    except Exception:
+        return True
+    return bool(re.search(r"exit\s+2\b|permissionDecision|[\"']deny[\"']|\"block\"", src))
 
 
 def managed_settings_path():
@@ -602,6 +706,107 @@ def check_effective_overrides(home, findings, snapshot):
         add(findings, "env-shadowed-by-process", user_path,
             "settings.env 与当前 shell 环境变量同名不同值：%s；实际生效哪一个不由配置决定" % "; ".join(shadowed[:5]),
             "把值收敛到一处：删掉 shell 里那份，或从 settings.env 删掉，然后用 /status 确认实际生效值")
+
+
+def _cfg_sig(v):
+    return json.dumps(v, sort_keys=True, ensure_ascii=False)
+
+
+def _same_cfg(a, b):
+    if isinstance(a, (dict, list)) or isinstance(b, (dict, list)):
+        return _cfg_sig(a) == _cfg_sig(b)
+    return _same_value(a, b)
+
+
+def check_cross_entry(home, findings, snapshot):
+    """同一个 Claude Code，不同入口读的配置文件不一样：
+    CLI 读 ~/.claude/settings.json；桌面端还会缓服务端托管配置（remote-settings.json）；
+    云会话只认 launcher-settings.json 里的 autoMode。同名不同值就是「换个入口结论就变」。"""
+    user_path = os.path.join(home, ".claude", "settings.json")
+    user = read_json(user_path) or {}
+    snap = {}
+    for name in ("remote-settings.json", "launcher-settings.json"):
+        p = os.path.join(home, ".claude", name)
+        data, err = read_json_strict(p)
+        snap[name] = {"path": p, "present": err is None}
+        if err is not None or not isinstance(data, dict):
+            continue
+        overlap = sorted(k for k in data if k in user and not _same_cfg(data[k], user.get(k)))
+        snap[name]["overlap_with_user"] = overlap
+        if name == "remote-settings.json" and overlap:
+            add(findings, "remote-settings-conflict", p,
+                "服务端托管配置缓存与你的 ~/.claude/settings.json 冲突：%s（同键不同值）" % ", ".join(overlap),
+                "以服务端为准的话，删掉本地重复项；以本地为准的话，它在这层不生效。改完托管配置要彻底退出桌面端（含菜单栏图标），否则新会话仍读旧缓存")
+        if name == "launcher-settings.json" and overlap:
+            add(findings, "launcher-settings-override", p,
+                "云会话只读这份 launcher 配置，里面的 %s 与用户级不同；在 claude.ai/code 里你的用户级设置不生效" % ", ".join(overlap),
+                "要改云会话行为，改这份文件（或服务端 launcher 配置）；别以为改 ~/.claude/settings.json 就够了")
+    snapshot["cross_entry"] = snap
+
+
+BASELINE_NAME = ".config-audit-baseline.json"
+
+
+def _fingerprint(path):
+    data, err = read_json_strict(path)
+    if err is not None:
+        return None
+    return hashlib.sha256(_cfg_sig(data).encode("utf-8")).hexdigest()
+
+
+def record_baseline(home, project):
+    """写一份基线指纹，供以后判断「配置是不是被自己以外的东西改了」。"""
+    files = {}
+    for _layer, p in settings_paths(home, project):
+        if os.path.isfile(p):
+            files[p] = {
+                "sha256": _fingerprint(p),
+                "keys": sorted((read_json(p) or {}).keys()),
+            }
+    out = {"version": 1, "recorded_at": datetime.now().isoformat(timespec="seconds"),
+           "project": project, "files": files}
+    path = os.path.join(home, ".claude", BASELINE_NAME)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=2)
+    return path
+
+
+def check_baseline(home, findings, snapshot):
+    """工具有时会自己往 settings.json 里写权限规则（claude-code#114737）。
+    没有基线，你只能靠「怎么又不好使了」发现它。"""
+    path = os.path.join(home, ".claude", BASELINE_NAME)
+    base, err = read_json_strict(path)
+    if err is not None:
+        snapshot["baseline"] = {"path": path, "present": False}
+        return
+    old = (base or {}).get("files") or {}
+    snapshot["baseline"] = {"path": path, "present": True,
+                            "recorded_at": base.get("recorded_at")}
+    changes = []
+    for p, meta in old.items():
+        rp = p if os.path.isabs(p) else os.path.join(home, p)
+        data, e = read_json_strict(rp)
+        if e == "missing":
+            changes.append("%s 已不存在" % p)
+            continue
+        if e is not None or not isinstance(data, dict):
+            continue
+        new_keys = set(data)
+        old_keys = set(meta.get("keys") or [])
+        added, removed = sorted(new_keys - old_keys), sorted(old_keys - new_keys)
+        if added:
+            changes.append("%s 新增键 %s" % (p, ", ".join(added)))
+        if removed:
+            changes.append("%s 删除键 %s" % (p, ", ".join(removed)))
+        if not added and not removed:
+            cur = hashlib.sha256(_cfg_sig(data).encode("utf-8")).hexdigest()
+            if cur != meta.get("sha256"):
+                changes.append("%s 的值被改过（键没增删）" % p)
+    if changes:
+        add(findings, "settings-mutated-since-baseline", path,
+            "%s 之后配置被改动：%s" % ((base or {}).get("recorded_at", "上次记录"), "; ".join(changes[:5])),
+            "确认这次改动是你自己做的；不是的话，说明有工具在改写配置。确认无误后跑 --record 重置基线")
 
 
 def snapshot_layers(home, project):
@@ -682,6 +887,8 @@ def run(home, project):
     check_hook_effectiveness(home, project, findings)
     check_user_settings(home, findings, snapshot)
     check_effective_overrides(home, findings, snapshot)
+    check_cross_entry(home, findings, snapshot)
+    check_baseline(home, findings, snapshot)
     check_mcp(home, project, findings, snapshot)
     check_skills(home, project, findings, snapshot)
     check_plugin_manifest(home, findings)
@@ -772,9 +979,15 @@ def main():
     ap.add_argument("--project", default=os.getcwd())
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--record", action="store_true",
+                    help="把当前 settings 指纹写成基线，供以后检测「配置被别的工具改了」")
     args = ap.parse_args()
     if args.selftest:
         sys.exit(selftest(here))
+    if args.record:
+        p = record_baseline(os.path.abspath(args.home), os.path.abspath(args.project))
+        print("基线已写入: %s" % p)
+        sys.exit(0)
     result = run(os.path.abspath(args.home), os.path.abspath(args.project))
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))

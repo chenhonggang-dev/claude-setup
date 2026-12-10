@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "recorded_at": "2026-12-01T00:00:00",
+  "files": {
+    ".claude/settings.json": {
+      "sha256": "3b6166240df66a70606cf24065eb39d43048ce465a20deb9a7f65f070e0a674f",
+      "keys": [
+        "model"
+      ]
+    }
+  }
+}
