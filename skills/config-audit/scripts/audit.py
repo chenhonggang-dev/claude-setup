@@ -48,6 +48,10 @@ RULES = {
     "file-rules-miss-mcp-tools": ("P2", "inert-config", "Read/Edit/Write 的 deny/ask 文件规则不作用于 MCP 工具，可被绕过"),
     "launcher-settings-override": ("P2", "override-conflict", "云会话只读 launcher-settings.json 的 autoMode/权限，用户级那份不生效"),
     "hook-never-blocks": ("P2", "inert-config", "PreToolUse hook 脚本里没有任何拦截路径，跑了也不会拦"),
+    "agents-md-not-loaded": ("P1", "silent-failure", "只有 AGENTS.md 没有 CLAUDE.md，Claude Code 不读 AGENTS.md，整份规则不加载"),
+    "disable-all-hooks-inert": ("P1", "inert-config", "disableAllHooks 为真但 hooks 还在，所有 hook 静默失效"),
+    "plugin-enabled-but-missing": ("P1", "broken-reference", "settings 里启用了插件，但市场未注册或插件未安装，启用等于没启用"),
+    "skill-broken-reference": ("P2", "broken-reference", "SKILL.md 引用了技能目录里不存在的文件，照着做会失败"),
     "empty-settings-file": ("P2", "redundant", "项目级 settings 文件是空对象，没有任何内容"),
     "plugin-skill-undeclared": ("P2", "inert-config", "技能在插件目录里但没写进插件清单，是否加载取决于版本"),
     "stale-project-entry": ("P2", "stale-reference", "~/.claude.json 里的项目条目指向已不存在的目录"),
@@ -313,6 +317,27 @@ def check_project_settings(project, findings, snapshot):
     snapshot["project_settings"] = results
 
 
+def which_deep(cmd):
+    """先查审计进程的 PATH，再查登录 shell 的 PATH。
+    GUI 启动的工具和终端的 PATH 常常不同，只用前者会把装着的东西报成没装
+    （affaan-m/ECC#4273 就是这个形态）。"""
+    p = shutil.which(cmd)
+    if p:
+        return p
+    for shell in ("/bin/zsh", "/bin/bash"):
+        if not os.path.exists(shell):
+            continue
+        try:
+            out = subprocess.run([shell, "-lc", "command -v %s" % shlex.quote(cmd)],
+                                 capture_output=True, text=True, timeout=8)
+        except Exception:
+            continue
+        lines = [l.strip() for l in (out.stdout or "").splitlines() if l.strip()]
+        if lines and not lines[0].startswith(("command not found", "zsh:", "bash:", "no ")):
+            return lines[0]
+    return None
+
+
 def _scan_secrets(node, path, findings, trail=""):
     if isinstance(node, dict):
         for k, v in node.items():
@@ -350,6 +375,63 @@ def check_hooks(home, project, findings):
                     "确认这条 hook 是有意为之；否则删掉，或限定到具体路径")
 
 
+SKILL_REF = re.compile(r"`((?:scripts|rules|reference|assets|docs)/[A-Za-z0-9._\-/]+)`")
+
+
+def check_skill_references(home, project, findings):
+    """SKILL.md 里写 `scripts/x.py`、`rules/y.md` 却不存在，照着做就失败
+    （wshobson/agents#847：示例跑不通、跨文件对不上）。只看有明确目录前缀的引用，
+    带占位符或通配符的跳过。"""
+    bases = [os.path.join(home, ".claude", "skills"),
+             os.path.join(project, ".claude", "skills")]
+    for base in bases:
+        if not os.path.isdir(base):
+            continue
+        for name in sorted(os.listdir(base)):
+            d = os.path.join(base, name)
+            md = os.path.join(d, "SKILL.md")
+            if not os.path.isfile(md):
+                continue
+            try:
+                with open(md, "r", encoding="utf-8", errors="ignore") as f:
+                    src = f.read()
+            except Exception:
+                continue
+            for ref in sorted(set(SKILL_REF.findall(src))):
+                if not os.path.exists(os.path.join(d, ref)):
+                    add(findings, "skill-broken-reference", md,
+                        "SKILL.md 引用了 %s，但技能目录里没有这个文件" % ref,
+                        "补上文件，或改掉引用路径；示例跑不通时，使用者会以为是自己的环境问题",
+                        subject="%s:%s" % (name, ref))
+
+
+def check_enabled_plugins(home, project, findings):
+    """enabledPlugins 写了 true，但市场没注册、插件没装，等于没启用。"""
+    pdir = os.path.join(home, ".claude", "plugins")
+    installed = (read_json(os.path.join(pdir, "installed_plugins.json")) or {}).get("plugins") or {}
+    known = read_json(os.path.join(pdir, "known_marketplaces.json")) or {}
+    for _layer, path in settings_paths(home, project):
+        data = read_json(path)
+        if not isinstance(data, dict):
+            continue
+        ep = data.get("enabledPlugins")
+        if not isinstance(ep, dict):
+            continue
+        extra = data.get("extraKnownMarketplaces") or {}
+        for key, val in ep.items():
+            if val is False or "@" not in str(key):
+                continue
+            _pname, mkt = str(key).rsplit("@", 1)
+            if mkt not in known and mkt not in extra:
+                add(findings, "plugin-enabled-but-missing", path,
+                    "启用了 %s，但市场 %r 既不在 known_marketplaces.json 也不在 extraKnownMarketplaces" % (key, mkt),
+                    "先 /plugin marketplace add 注册该市场，否则这条启用声明不生效", subject=key)
+            elif key not in installed:
+                add(findings, "plugin-enabled-but-missing", path,
+                    "启用了 %s，但 installed_plugins.json 里没有这条记录" % key,
+                    "重新 /plugin install %s；否则它只是配置里的一行字" % key, subject=key)
+
+
 def check_mcp(home, project, findings, snapshot):
     user_path = os.path.join(home, ".claude.json")
     data = read_json(user_path)
@@ -375,10 +457,10 @@ def check_mcp(home, project, findings, snapshot):
         if not isinstance(cfg, dict):
             continue
         cmd = cfg.get("command")
-        if cmd and not shutil.which(cmd):
+        if cmd and not which_deep(cmd):
             add(findings, "mcp-missing-command", user_path,
-                "MCP 服务器 %s 的命令 %s 不在 PATH 中" % (name, cmd),
-                "安装该命令，或从配置里删掉这个服务器")
+                "MCP 服务器 %s 的命令 %s 在审计进程的 PATH 和登录 shell 的 PATH 里都找不到" % (name, cmd),
+                "安装该命令，或从配置里删掉这个服务器；若确认已安装，检查它的路径是否写成了绝对路径")
     all_servers = set(global_servers) | set(project_servers)
     _mcp_file_rule_gap(home, project, all_servers, findings)
     for p, v in (data.get("projects") or {}).items():
@@ -389,15 +471,29 @@ def check_mcp(home, project, findings, snapshot):
                 subject=os.path.basename(p))
 
 
+def _is_agents_pointer(path):
+    """CLAUDE.md 只写 `@AGENTS.md` 是官方推荐的桥接写法，不是被顶掉。"""
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            return re.fullmatch(r"@AGENTS\.md", f.read().strip()) is not None
+    except Exception:
+        return False
+
+
 def check_instruction_files(project, findings, snapshot):
     files = {n: os.path.join(project, n) for n in ("CLAUDE.md", "AGENTS.md", "CLAUDE.local.md")}
     present = {n: os.path.isfile(p) for n, p in files.items()}
     snapshot["instruction_files"] = {n: os.path.getsize(p) for n, p in files.items() if present[n]}
     if present["AGENTS.md"] and (present["CLAUDE.md"] or present["CLAUDE.local.md"]):
-        which = "CLAUDE.md" if present["CLAUDE.md"] else "CLAUDE.local.md"
-        add(findings, "agents-md-shadowed", files["AGENTS.md"],
-            "项目同时有 AGENTS.md 和 %s；默认模式下 AGENTS.md 整体不加载" % which,
-            "二选一：把 AGENTS.md 内容并入 CLAUDE.md 并删掉 AGENTS.md，或反过来")
+        if not (present["CLAUDE.md"] and _is_agents_pointer(files["CLAUDE.md"])):
+            which = "CLAUDE.md" if present["CLAUDE.md"] else "CLAUDE.local.md"
+            add(findings, "agents-md-shadowed", files["AGENTS.md"],
+                "项目同时有 AGENTS.md 和 %s；默认模式下 AGENTS.md 整体不加载" % which,
+                "二选一：把 AGENTS.md 内容并入 CLAUDE.md 并删掉 AGENTS.md，或让 CLAUDE.md 只写一行 @AGENTS.md")
+    if present["AGENTS.md"] and not present["CLAUDE.md"] and not present["CLAUDE.local.md"]:
+        add(findings, "agents-md-not-loaded", files["AGENTS.md"],
+            "只有 AGENTS.md，没有 CLAUDE.md；Claude Code 不读 AGENTS.md（支持请求 claude-code#31005 仍未落地），这份规则完全不生效",
+            "新建 CLAUDE.md，内容只写一行 @AGENTS.md；其它 agent 继续读 AGENTS.md，两边同源")
     if present["CLAUDE.local.md"] and not present["CLAUDE.md"]:
         add(findings, "local-md-shadowed", files["CLAUDE.local.md"],
             "只有个人文件 CLAUDE.local.md 而没有 CLAUDE.md，AGENTS.md 已被顶掉",
@@ -651,6 +747,31 @@ def _hook_can_block(script_path):
     return bool(re.search(r"exit\s+2\b|permissionDecision|[\"']deny[\"']|\"block\"", src))
 
 
+def check_hooks_disabled(home, project, findings):
+    """disableAllHooks 一开，所有 hook 静默停摆；但 hooks 段还在，
+    读配置的人会以为这些保护还在生效。"""
+    disabled_at, hook_files = None, []
+    for _layer, path in settings_paths(home, project):
+        data = read_json(path)
+        if not isinstance(data, dict):
+            continue
+        v = data.get("disableAllHooks")
+        if v is True or (isinstance(v, str) and v.strip().lower() in TRUTHY):
+            disabled_at = path
+        hooks = data.get("hooks")
+        if isinstance(hooks, dict) and hooks:
+            hook_files.append(path)
+    if not disabled_at or not hook_files:
+        return
+    events = set()
+    for p in hook_files:
+        events |= set((read_json(p) or {}).get("hooks") or {})
+    add(findings, "disable-all-hooks-inert", disabled_at,
+        "disableAllHooks 为真，但 %s 里仍定义了 %d 个事件的 hook（%s）；这些 hook 一个都不会执行"
+        % (", ".join(hook_files), len(events), ", ".join(sorted(events)[:5])),
+        "要么关掉 disableAllHooks，要么删掉 hooks 段；两种状态并存，只会让人以为保护还在")
+
+
 def managed_settings_path():
     env = os.environ.get("CLAUDE_MANAGED_SETTINGS")
     if env:
@@ -885,13 +1006,16 @@ def run(home, project):
     check_project_settings(project, findings, snapshot)
     check_hooks(home, project, findings)
     check_hook_effectiveness(home, project, findings)
+    check_hooks_disabled(home, project, findings)
     check_user_settings(home, findings, snapshot)
     check_effective_overrides(home, findings, snapshot)
     check_cross_entry(home, findings, snapshot)
     check_baseline(home, findings, snapshot)
     check_mcp(home, project, findings, snapshot)
     check_skills(home, project, findings, snapshot)
+    check_skill_references(home, project, findings)
     check_plugin_manifest(home, findings)
+    check_enabled_plugins(home, project, findings)
     findings = _aggregate(findings)
     findings.sort(key=lambda f: (SEV[f["severity"]], f["id"]))
     unknown = []

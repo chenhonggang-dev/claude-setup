@@ -16,13 +16,13 @@ disable-model-invocation: true
 python3 -I ~/.claude/skills/config-audit/scripts/audit.py --project "$(pwd)" --json
 ```
 
-脚本输出 JSON，包含 `meta`、`snapshot`、`findings`、`unknown`、`summary`。共 31 条规则，每条的定义、判定方法与现象来源见 `rules/<规则id>.md`。
+脚本输出 JSON，包含 `meta`、`snapshot`、`findings`、`unknown`、`summary`。共 35 条规则，每条的定义、判定方法与现象来源见 `rules/<规则id>.md`。
 如果脚本报错或 python3 不存在，直接说明哪个步骤失败、失败原因，然后停止，不要用猜测填充。
 
 脚本的检查分五个维度，报告里可以按维度归类，别只罗列规则 id：
 1. **文件本身**：JSON 合法性、键拼写、空文件、备份堆积。
-2. **引用是否接得上**：hook 脚本在哪、MCP 命令在不在 PATH、技能目录有没有 SKILL.md。
-3. **写了会不会生效**：allow 被 deny 顶掉、ask 在 auto 模式下不弹窗、hook 永不触发/从不拦截、项目级插件被桌面端忽略。
+2. **引用是否接得上**：hook 脚本在哪、MCP 命令在不在 PATH（审计进程与登录 shell 都查）、技能里引用的文件是否存在、启用的插件装没装、AGENTS.md 有没有被谁读。
+3. **写了会不会生效**：allow 被 deny 顶掉、ask 在 auto 模式下不弹窗、hook 永不触发/从不拦截/被 disableAllHooks 整体关掉、项目级插件被桌面端忽略。
 4. **会不会被上层顶掉**：企业托管配置、shell 同名环境变量、云会话 launcher 配置、桌面端服务端配置缓存。
 5. **有没有被动过**：与上次基线比，settings 是否被自己以外的东西改了（`--record` 建立基线）。
 
@@ -54,6 +54,7 @@ python3 -I ~/.claude/skills/config-audit/scripts/audit.py --project "$(pwd)" --j
 
 **硬规则：每条发现必须写清「位置 → 证据 → 后果 → 修复」。四样写不全就不许列出来。**
 判断不了就放进「未判定」，并写清缺什么信息才能判，不许猜。
+发现里的证据必须能复核到具体文件与键路径；「不存在」「没安装」这类结论必须写清是在哪个 PATH / 哪份清单里查的——一次误报就会让人之后忽略所有报告。
 
 ## 打码
 
