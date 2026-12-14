@@ -1,8 +1,8 @@
 # Claude Code 配置快照
 
-本机 Claude Code 的 skill、agent、hook、MCP 与 plugin 配置备份。最近同步 2026-12-08，Claude Code 2.1.337，macOS。
+本机 Claude Code 的 skill、agent、hook、MCP 与 plugin 配置备份。最近同步 2026-12-14，Claude Code 2.1.346，macOS。
 
-当前状态：**17 个本地 skill、1 个斜杠命令、1 个本地 agent、3 个 hook、2 个 MCP 服务器、1 个插件市场（mattpocock-skills）**。
+当前状态：**21 个本地 skill、2 个斜杠命令、1 个本地 agent、3 个 hook、2 个 MCP 服务器、1 个插件市场（mattpocock-skills）**。
 
 > 本仓库会整体覆盖旧快照。`settings.json` 中的网关 token 已脱敏为 `<YOUR_GATEWAY_TOKEN>`，其余内容与本机一致。
 
@@ -12,8 +12,9 @@
 .
 ├── CLAUDE.md                     全局指令（回复风格、诊断 vs 执行、编码纪律）
 ├── settings.json                 ~/.claude/settings.json（token 已脱敏）
-├── skills/                       17 个本地 skill（各自含 SKILL.md）
+├── skills/                       21 个本地 skill（各自含 SKILL.md）
 ├── commands/config-audit.md      /config-audit 斜杠命令
+├── commands/accounts.md          /accounts 斜杠命令（包装 ~/.local/bin/ccacc）
 ├── agents/comment-sicko.md       本地 agent
 ├── hooks/                        settings.json 里引用的 3 个脚本
 ├── docs/harness/claude-code.md   pstack skill 的 Cursor→Claude Code 映射说明
@@ -28,6 +29,7 @@
 
 | Skill | 用途 | 触发 |
 |---|---|---|
+| arena | 同一个任务并行做 3 版，按事先写好的评分标准交叉打分，选一版做底，再把落选版本的长处手工移植进来。用于公共接口、核心数据结构这类"做错形状就锁死"的产物。 | 手动 `/arena` |
 | benchmark-checklist | 在报告或依据性能测量行动前，审查测量是否可信（限流、调参、上限、错误、可重复性、相关性）。 | 自动 |
 | blast-radius | 上线前找出改动在 diff 之外可能破坏什么，并用真实代码证明关键假设。 | 自动 |
 | bro | 把上一条消息用大白话复述，去掉术语。 | 手动 `/bro` |
@@ -35,11 +37,14 @@
 | correct | 找出 agent 在本仓库反复犯的错，用架构/类型/lint 让每个错不可能再犯。 | 自动 |
 | dispatching-parallel-agents | 面对 2 个以上无共享状态的独立任务时并行分派。 | 自动 |
 | finishing-a-development-branch | 实现完成、测试通过后，决定如何合并/收尾。 | 自动 |
+| how | 讲清一个子系统怎么运行、新代码该放在哪；派只读子代理探一次，产出资深工程师能直接上手的架构说明。 | 手动 `/how` |
 | in-your-own-words | 用自己的话复述用户目标、约束与已定决策。 | 手动 `/in-your-own-words` |
+| interrogate | 四个对抗方试图打穿一个改动，只有能用实际运行证明的问题才保留；只报告不修改，每个发现给命令、输出、违背了哪条意图。 | 手动 `/interrogate` |
 | ketchup | 用大白话和小图示补上用户上条消息以来发生的变化，并列出等待用户处理的事项。 | 手动 `/ketchup` |
 | no-comments | 召唤 Comment Sicko，修复被接受的发现，并为声称的约束提供代码化表达。 | 手动 |
 | quality-gate | 对本次改动做质量门禁：先跑机器检查拿证据，再判断测试假绿、失败路径、契约与回滚，给 PASS/FAIL/NEED_HUMAN。 | 手动 |
 | receiving-code-review | 收到代码评审意见、实施建议前使用，要求技术严谨。 | 自动 |
+| sharpen | 先回答四个问题（顶尖的人会多做什么、从什么原始材料开始、用什么方法、靠什么独立证明结果对），再把需求重写成更深的版本，而不是更大的版本。 | 手动 `/sharpen` |
 | show-me-your-work | 为长时间/无人值守的工作保留可审阅的决策轨迹（TSV：决策、原因、证据、结果）。 | 自动 |
 | unslop | 去掉写作中的 AI 腔。 | 手动 |
 | using-git-worktrees | 开始需要隔离的特性开发或执行实现计划前，确保有独立 worktree。 | 自动 |
@@ -57,6 +62,7 @@
 | 命令 | 文件 | 作用 |
 |---|---|---|
 | `/config-audit` | `commands/config-audit.md` | 触发 `config-audit` skill，对当前目录做一次只读的 Claude 配置体检，在终端打印 `结论: 安全 / 有风险 / 需人工`。 |
+| `/accounts` | `commands/accounts.md` | 包装 `~/.local/bin/ccacc`：列出、切换、增删 Claude Code 的账号档位。`add`/`use`/`rm` 需要你在终端里自己跑，不在会话内执行。 |
 
 `config-audit` skill 结构：`SKILL.md`（判定流程与输出格式）、`reference/precedence.md`（配置层级优先级）、`scripts/audit.py`（纯标准库的确定性检查）、`rules/`（38 条规则，每条带最小坏配置 fixture）、`rules/fixtures/`（规则自测样例）。
 
