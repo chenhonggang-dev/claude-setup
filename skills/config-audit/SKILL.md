@@ -16,7 +16,7 @@ disable-model-invocation: true
 python3 -I ~/.claude/skills/config-audit/scripts/audit.py --project "$(pwd)" --json
 ```
 
-脚本输出 JSON，包含 `meta`、`snapshot`、`findings`、`unknown`、`summary`。共 35 条规则，每条的定义、判定方法与现象来源见 `rules/<规则id>.md`。
+脚本输出 JSON，包含 `meta`、`snapshot`、`findings`、`unknown`、`summary`。共 38 条规则，每条的定义、判定方法与现象来源见 `rules/<规则id>.md`。
 如果脚本报错或 python3 不存在，直接说明哪个步骤失败、失败原因，然后停止，不要用猜测填充。
 
 脚本的检查分五个维度，报告里可以按维度归类，别只罗列规则 id：
@@ -24,7 +24,7 @@ python3 -I ~/.claude/skills/config-audit/scripts/audit.py --project "$(pwd)" --j
 2. **引用是否接得上**：hook 脚本在哪、MCP 命令在不在 PATH（审计进程与登录 shell 都查）、技能里引用的文件是否存在、启用的插件装没装、AGENTS.md 有没有被谁读。
 3. **写了会不会生效**：allow 被 deny 顶掉、ask 在 auto 模式下不弹窗、hook 永不触发/从不拦截/被 disableAllHooks 整体关掉、项目级插件被桌面端忽略。
 4. **会不会被上层顶掉**：企业托管配置、shell 同名环境变量、云会话 launcher 配置、桌面端服务端配置缓存。
-5. **有没有被动过**：与上次基线比，settings 是否被自己以外的东西改了（`--record` 建立基线）。
+5. **有没有被动过、改完算不算数**：与上次基线比 settings 是否被自己以外的东西改了（`--record` 建立基线）；机器上并存几个不同版本的 `claude`；配置文件是否比当前运行的会话还新。
 
 用户明确允许时才跑 `python3 -I scripts/audit.py --record`：它会在 `~/.claude/` 写一个基线指纹文件，之后每次审计就能报出「配置被改过」。默认审计仍然只读。
 
@@ -38,6 +38,8 @@ python3 -I ~/.claude/skills/config-audit/scripts/audit.py --project "$(pwd)" --j
 - **引用过期**：说明文件里提到的文件、技能、命令、路径是否真实存在。
 - **env 与实际不符**：`settings.json` 的 `env` 是否指向不存在的模型组、失效的地址，或与当前 Claude Code 版本不兼容的开关。
 - **声明了 ≠ 生效（运行期）**：静态检查只能证明"配了"，证明不了"拦得住"。凡是 hook 声称拦截某类操作、allow 声称允许某条命令的，一律放进「未判定」，并写清验证方式：实际执行一次那条命令看是否被拦；用 `/status` 看实际生效值；开 hooks 调试输出确认 hook 有没有被调度。不要把"配置存在"写成"规则生效"。
+- **生效分三层，别混成一层**：注册了 → 运行了 → 输出被采纳，是三件不同的事（claude-code#116941：SessionStart hook 在 `/compact` 后确实跑了，但 `additionalContext` 从没到模型）。报告里写"hook 生效"之前，先想清楚你说的是第几层；只能证明第一层的，就写第一层。
+- **改完算不算数**：`config-edited-mid-session` 只说明配置文件比当前会话新，不说明没生效——能在当前会话热加载的配置项，它照样有效。别把它写成「你的改动没生效」。
 - **同源配置 ≠ 同入口生效**：同一份配置在 CLI、桌面端、云会话（claude.ai/code）里读的文件并不相同（用户级 settings / remote-settings.json 缓存 / launcher-settings.json）。脚本能比对本地存在的这几份文件，但服务端改完没有下发、或只有部分会话拿到部分字段（如 `OTEL_RESOURCE_ATTRIBUTES`），只能靠「换一个入口实际跑一次、比对生效值」来判——这类一律进「未判定」。
 
 **第 3 步：合并、排序、打印**

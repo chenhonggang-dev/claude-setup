@@ -1,0 +1,4 @@
+{
+  "env": {"CONFIG_AUDIT_PS_FILE": "@fixture/ps.txt"},
+  "expect": ["config-edited-mid-session"]
+}

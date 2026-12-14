@@ -60,6 +60,9 @@ RULES = {
     "plugin-skill-duplicate-copies": ("P2", "redundant", "同一插件技能在 marketplace 与 cache 中各有一份磁盘副本"),
     "unknown-setting-key": ("P2", "silent-failure", "settings 里出现了不认识的键，可能写错了或当前版本不支持"),
     "project-enabled-plugins-ignored": ("P2", "inert-config", "项目级 enabledPlugins 在桌面端会被忽略，声明了但不生效"),
+    "skill-frontmatter-invalid": ("P1", "silent-failure", "SKILL.md 没有合法 frontmatter（缺 name/description），技能不会被当作技能加载"),
+    "claude-multi-install": ("P2", "drift", "机器上同时装着多个不同版本的 claude，各入口实际用的版本不可见"),
+    "config-edited-mid-session": ("P2", "drift", "配置文件比当前运行的会话新，改动是否已进入会话未确认"),
 }
 
 SECRET_RE = re.compile(r"(sk-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9]{20,}|xox[bap]-[A-Za-z0-9\-]{10,})")
@@ -203,9 +206,23 @@ def check_skills(home, project, findings, snapshot):
         layers = sorted({p[0] for p in places})
         # user-level + plugin copies are the case that actually bites
         if "user" in layers and any(l.startswith("plugin") for l in layers):
+            digests = {}
+            for layer, d in places:
+                try:
+                    with open(os.path.join(d, "SKILL.md"), "rb") as f:
+                        digests[layer] = hashlib.sha256(f.read()).hexdigest()[:12]
+                except Exception:
+                    digests[layer] = "?"
+            if "?" in digests.values():
+                content = "内容无法完整比对"
+            elif len(set(digests.values())) == 1:
+                content = "各份 SKILL.md 内容相同"
+            else:
+                content = "SKILL.md 内容不同（%s）——同一规则在两处说了两套话" % ", ".join(
+                    "%s=%s" % (k, v) for k, v in sorted(digests.items()))
             add(findings, "skill-duplicate-across-layers",
                 os.path.join(home, ".claude", "skills", name),
-                "同名技能存在 %d 处：%s" % (len(places), ", ".join(layers)),
+                "同名技能存在 %d 处：%s；%s" % (len(places), ", ".join(layers), content),
                 "保留一处作为唯一来源；确认另一处没有你本地改过的内容后再删除")
     for name, places in skills.items():
         for layer, d in places:
@@ -403,6 +420,57 @@ def check_skill_references(home, project, findings):
                         "SKILL.md 引用了 %s，但技能目录里没有这个文件" % ref,
                         "补上文件，或改掉引用路径；示例跑不通时，使用者会以为是自己的环境问题",
                         subject="%s:%s" % (name, ref))
+
+
+FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.S)
+
+
+def _frontmatter_fields(src):
+    m = FRONTMATTER_RE.match(src)
+    if not m:
+        return None
+    fm = m.group(1)
+    out = {}
+    for key in ("name", "description"):
+        mm = re.search(r"^%s\s*:\s*(.+?)\s*$" % key, fm, re.M)
+        if mm:
+            out[key] = mm.group(1).strip().strip("\"'")
+    return out
+
+
+def check_skill_frontmatter(home, project, findings):
+    """SKILL.md 没有 frontmatter，或缺 name/description，就不是一个能被加载的技能：
+    目录在、文件在，skill 列表里却没有它（wshobson/agents#847：19 个 skill 规则和自身示例对不上）。
+    只看用户级和项目级——插件里的 SKILL.md 属于上游，改了也会被下次更新覆盖。"""
+    skills, _ = collect_skills(home, project)
+    for name, places in sorted(skills.items()):
+        for layer, d in places:
+            if layer.startswith("plugin"):
+                continue
+            md = os.path.join(d, "SKILL.md")
+            try:
+                with open(md, "r", encoding="utf-8", errors="ignore") as f:
+                    src = f.read(8192)
+            except Exception:
+                continue
+            fields = _frontmatter_fields(src)
+            if fields is None:
+                add(findings, "skill-frontmatter-invalid", md,
+                    "没有 YAML frontmatter（文件开头缺 --- name/description ---）；它不会被当作技能加载",
+                    "在文件头补上 frontmatter：name 用目录名 %r，description 写一句「什么时候用它」" % name,
+                    subject=name)
+                continue
+            missing = [k for k in ("name", "description") if not fields.get(k)]
+            if missing:
+                add(findings, "skill-frontmatter-invalid", md,
+                    "frontmatter 缺 %s；技能列表里看不到它，或被调用的时机不对" % " / ".join(missing),
+                    "补上 %s：name 用目录名 %r，description 写一句「什么时候用它」" % (" / ".join(missing), name),
+                    subject=name)
+            elif fields["name"] != name:
+                add(findings, "skill-frontmatter-invalid", md,
+                    "frontmatter 的 name 是 %r，与目录名 %r 不一致；按哪个名字调用不确定" % (fields["name"], name),
+                    "把 name 改成目录名，或把目录改名为 name；两处一致后再同步到仓库",
+                    subject=name, severity="P2")
 
 
 def check_enabled_plugins(home, project, findings):
@@ -865,6 +933,126 @@ def check_cross_entry(home, findings, snapshot):
     snapshot["cross_entry"] = snap
 
 
+def _claude_install_paths(home):
+    cands = []
+    w = shutil.which("claude")
+    if w:
+        cands.append(w)
+    for p in (os.path.join(home, ".claude", "local", "claude"),
+              os.path.join(home, ".npm-global", "bin", "claude"),
+              "/opt/homebrew/bin/claude", "/usr/local/bin/claude",
+              "/usr/bin/claude"):
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            cands.append(p)
+    seen, out = set(), []
+    for p in cands:
+        try:
+            rp = os.path.realpath(p)
+        except Exception:
+            rp = p
+        if rp in seen:
+            continue
+        seen.add(rp)
+        out.append((p, rp))
+    return out
+
+
+def _bin_version(path):
+    try:
+        out = subprocess.run([path, "--version"], capture_output=True,
+                             text=True, timeout=6)
+    except Exception:
+        return None
+    lines = [l.strip() for l in ((out.stdout or "") + "\n" + (out.stderr or "")).splitlines() if l.strip()]
+    return lines[0] if lines else None
+
+
+def check_claude_installs(home, findings, snapshot):
+    """同一台机器上可能并存多个 Claude Code（npm 全局、~/.claude/local、桌面版内嵌），
+    哪个入口用哪个版本没人告诉你（claude-code#84823：面板上的 CLI 版本不可见）。"""
+    installs = []
+    for p, rp in _claude_install_paths(home):
+        v = _bin_version(rp)
+        if v:
+            installs.append({"path": p, "version": v})
+    snapshot["claude_installs"] = installs
+    if len(installs) < 2 or len({i["version"] for i in installs}) < 2:
+        return
+    detail = ", ".join("%s → %s" % (i["path"], i["version"]) for i in installs)
+    add(findings, "claude-multi-install", installs[0]["path"],
+        "机器上有 %d 个 claude，版本不同：%s；哪个会话用哪个版本，取决于它从哪个入口启动" % (len(installs), detail),
+        "统一到一个入口（PATH 里只留一个），或升级落后的那份；排查「同样的配置行为不一样」时先比对版本",
+        severity="P2")
+
+
+def _claude_process_starts():
+    """运行中的 Claude Code 进程及启动时间。测试时可用 CONFIG_AUDIT_PS_FILE 提供 ps 输出。"""
+    fake = os.environ.get("CONFIG_AUDIT_PS_FILE")
+    if fake:
+        try:
+            with open(fake, "r", encoding="utf-8", errors="ignore") as f:
+                lines = f.read().splitlines()
+        except Exception:
+            return []
+    else:
+        try:
+            out = subprocess.run(["ps", "-axo", "lstart=,command="],
+                                 capture_output=True, text=True, timeout=8)
+        except Exception:
+            return []
+        lines = (out.stdout or "").splitlines()
+    starts = []
+    for line in lines:
+        parts = line.split(None, 5)
+        if len(parts) < 6:
+            continue
+        cmd = parts[5]
+        low = cmd.lower()
+        if "claude" not in low or "config-audit" in low or low.startswith("grep"):
+            continue
+        try:
+            t = datetime.strptime(" ".join(parts[:5]), "%a %b %d %H:%M:%S %Y")
+        except Exception:
+            continue
+        starts.append((t, cmd[:120]))
+    return starts
+
+
+def check_config_edited_mid_session(home, project, findings, snapshot):
+    """「改完到底生效没有」是没人回答的问题（cc-switch#10540：改完只能杀进程重启）。
+    事实层面能回答一半：这些配置文件比当前运行的会话新。能不能立刻生效取决于配置项，
+    所以只报「比会话新」，不替它下「没生效」的结论。"""
+    starts = _claude_process_starts()
+    if not starts:
+        return
+    earliest = min(t for t, _ in starts)
+    snapshot["session"] = {"earliest_claude_start": earliest.isoformat(timespec="seconds"),
+                           "claude_processes": len(starts)}
+    now = datetime.now()
+    edits = []
+    targets = [(label, path) for label, path in settings_paths(home, project)]
+    targets += [("项目 CLAUDE.md", os.path.join(project, "CLAUDE.md")),
+                ("项目 AGENTS.md", os.path.join(project, "AGENTS.md"))]
+    for label, path in targets:
+        if not os.path.isfile(path):
+            continue
+        try:
+            m = datetime.fromtimestamp(os.path.getmtime(path))
+        except Exception:
+            continue
+        if m > earliest and (now - m).total_seconds() < 86400:
+            edits.append((label, path, m))
+    if not edits:
+        return
+    edits.sort(key=lambda x: x[2], reverse=True)
+    label, path, m = edits[0]
+    add(findings, "config-edited-mid-session", path,
+        "%s 改于 %s，早于它的 Claude Code 进程启动于 %s；当前会话启动时还没有这次改动"
+        % (path, m.strftime("%m-%d %H:%M"), earliest.strftime("%m-%d %H:%M")),
+        "要确认改动是否已进入当前会话：用 /status 看生效值，或开新会话重测；别在同一会话里下「没修好」的结论",
+        severity="P2")
+
+
 BASELINE_NAME = ".config-audit-baseline.json"
 
 
@@ -1010,9 +1198,12 @@ def run(home, project):
     check_user_settings(home, findings, snapshot)
     check_effective_overrides(home, findings, snapshot)
     check_cross_entry(home, findings, snapshot)
+    check_claude_installs(home, findings, snapshot)
+    check_config_edited_mid_session(home, project, findings, snapshot)
     check_baseline(home, findings, snapshot)
     check_mcp(home, project, findings, snapshot)
     check_skills(home, project, findings, snapshot)
+    check_skill_frontmatter(home, project, findings)
     check_skill_references(home, project, findings)
     check_plugin_manifest(home, findings)
     check_enabled_plugins(home, project, findings)
