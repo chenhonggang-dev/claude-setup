@@ -63,6 +63,8 @@ RULES = {
     "skill-frontmatter-invalid": ("P1", "silent-failure", "SKILL.md 没有合法 frontmatter（缺 name/description），技能不会被当作技能加载"),
     "claude-multi-install": ("P2", "drift", "机器上同时装着多个不同版本的 claude，各入口实际用的版本不可见"),
     "config-edited-mid-session": ("P2", "drift", "配置文件比当前运行的会话新，改动是否已进入会话未确认"),
+    "prose-guardrail-unenforced": ("P2", "inert-config", "CLAUDE.md 里写了带具体动作的禁止/必须规则，但没有任何强制层（deny / PreToolUse hook），只能靠模型自觉"),
+    "model-env-conflict": ("P1", "override-conflict", "同一份 settings 里多个模型来源取值不一致，实际用哪个模型不确定"),
 }
 
 SECRET_RE = re.compile(r"(sk-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9]{20,}|xox[bap]-[A-Za-z0-9\-]{10,})")
@@ -70,6 +72,16 @@ SECRET_KEYS = re.compile(r"(token|apikey|api_key|secret|password|authorization)"
 DANGER_CMD = re.compile(
     r"(rm\s+-[a-z]*[rf][a-z]*\s|git\s+reset\s+--hard|curl[^|]*\|\s*(?:sh|bash)|wget[^|]*\|\s*(?:sh|bash)|>\s*/dev/|:\s*>\s*[^\s]+)")
 BROAD_ALLOW = re.compile(r"^(Bash|Bash\(\*\)|Edit|Write|Read|WebFetch|.*\(\*\))$")
+# CLAUDE.md 里「禁止/必须」类句子：只用于识别写成了硬规则却没人执行的行
+PROSE_PROHIBIT = re.compile(
+    r"(不要|不得|禁止|严禁|绝不|不许|不准|不允许|不能用|不可|勿|别用|别再|"
+    r"\bnever\b|\bdo not\b|\bdon't\b|\bmust not\b|\bmust never\b|\bshould not\b|\bshouldn't\b)", re.I)
+PROSE_ACTION = re.compile(
+    r"(\b(rm|rmdir|git|push|reset|rebase|clean|heredoc|curl|wget|chmod|chown|sudo|"
+    r"kill|killall|drop|truncate|delete|commit|deploy|publish|install|uninstall|overwrite|"
+    r"docker|kubectl|terraform|ssh|scp|\.env|secret|secrets|token|tokens|password|passwords|"
+    r"credential|credentials|--force|--hard)\b|"
+    r"删除|删掉|移除|提交|推送|强推|发布|部署|安装|卸载|覆盖|清空|格式化|重置|回滚|密钥|密码|凭据|令牌|环境变量)", re.I)
 
 # 已知键名：只用于识别"拼错的键"，不当作官方 schema 全表
 SETTINGS_KEYS = {
@@ -1118,6 +1130,103 @@ def check_baseline(home, findings, snapshot):
             "确认这次改动是你自己做的；不是的话，说明有工具在改写配置。确认无误后跑 --record 重置基线")
 
 
+def _prohibition_hits(path):
+    hits = []
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            for i, line in enumerate(f, 1):
+                s = line.strip()
+                if s and PROSE_PROHIBIT.search(s) and PROSE_ACTION.search(s):
+                    hits.append((i, s))
+    except Exception:
+        pass
+    return hits
+
+
+def _enforcement_layers(home, project):
+    """(permissions.deny 条数, PreToolUse hook 个数)，跨所有 settings 层 + 托管配置。"""
+    deny = pre = 0
+    paths = [p for _, p in settings_paths(home, project)]
+    mp = managed_settings_path()
+    if mp:
+        paths.append(mp)
+    for p in paths:
+        data = read_json(p)
+        if not isinstance(data, dict):
+            continue
+        perms = data.get("permissions")
+        if isinstance(perms, dict) and isinstance(perms.get("deny"), list):
+            deny += sum(1 for r in perms["deny"] if isinstance(r, str) and r.strip())
+        for event, _, _ in _hook_entries(data):
+            if event == "PreToolUse":
+                pre += 1
+    return deny, pre
+
+
+def check_prose_guardrails(home, project, findings):
+    """CLAUDE.md 里的「不要…」只是给模型的提示，会间歇失守（claude-code#86153）。
+    没有任何 deny / PreToolUse hook 时，把带具体动作的禁止行摆出来。"""
+    deny, pre = _enforcement_layers(home, project)
+    if deny or pre:
+        return
+    candidates = [
+        os.path.join(home, ".claude", "CLAUDE.md"),
+        os.path.join(project, "CLAUDE.md"),
+        os.path.join(project, ".claude", "CLAUDE.md"),
+        os.path.join(project, "CLAUDE.local.md"),
+    ]
+    seen = set()
+    for p in candidates:
+        if not os.path.isfile(p):
+            continue
+        if _is_agents_pointer(p):
+            alt = os.path.join(os.path.dirname(p), "AGENTS.md")
+            if not os.path.isfile(alt):
+                continue
+            p = alt
+        if p in seen:
+            continue
+        seen.add(p)
+        hits = _prohibition_hits(p)
+        if not hits:
+            continue
+        shown = "；".join("L%d: %s" % (ln, re.sub(r"\s+", " ", s)[:60]) for ln, s in hits[:3])
+        add(findings, "prose-guardrail-unenforced", p,
+            "写了 %d 条带具体动作的禁止/必须规则，但所有 settings 层都没有 permissions.deny，也没有 PreToolUse hook：%s%s"
+            % (len(hits), shown, " 等" if len(hits) > 3 else ""),
+            "这些规则只能靠模型自觉，会间歇失守（claude-code#86153：说了不用 heredoc 仍反复尝试；#119097：规则文件记着已废弃的方案，模型没读就推荐）。"
+            "必须拦住的动作同时写进 permissions.deny（如 Bash(git push:*)、Edit(.env)）或加 PreToolUse 拦截 hook；其余留作风格提示")
+
+
+def check_model_env_conflict(home, project, findings):
+    """顶层 model、env.ANTHROPIC_MODEL、env.ANTHROPIC_DEFAULT_MODEL 都决定默认模型，
+    同一份文件里取值不一致时，真实用哪个取决于入口与读取顺序。"""
+    for layer, path in settings_paths(home, project):
+        data = read_json(path)
+        if not isinstance(data, dict):
+            continue
+        sources = []
+        if isinstance(data.get("model"), str) and data["model"].strip():
+            sources.append(("model", data["model"].strip()))
+        env = data.get("env")
+        if isinstance(env, dict):
+            for k in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_MODEL"):
+                v = env.get(k)
+                if isinstance(v, str) and v.strip():
+                    sources.append(("env.%s" % k, v.strip()))
+        distinct = []
+        for _, val in sources:
+            if val.lower() not in [d.lower() for d in distinct]:
+                distinct.append(val)
+        if len(distinct) > 1:
+            detail = "；".join("%s=%r" % (n, v) for n, v in sources)
+            add(findings, "model-env-conflict", path,
+                "%s层同一文件里存在多个不一致的模型来源：%s。实际用哪个取决于入口与读取顺序，界面显示的模型名也不等于上游真正应答的模型（cc-switch#10856）"
+                % (layer, detail),
+                "只保留一处（推荐只留顶层 model，删掉 env 里的 ANTHROPIC_MODEL / ANTHROPIC_DEFAULT_MODEL）；"
+                "改完用 /status 看当前模型，必要时对比上游响应里的 model 字段")
+
+
 def snapshot_layers(home, project):
     layers = []
     for label, path in [
@@ -1190,6 +1299,8 @@ def run(home, project):
     findings = []
     snapshot = {"layers": snapshot_layers(home, project)}
     check_instruction_files(project, findings, snapshot)
+    check_prose_guardrails(home, project, findings)
+    check_model_env_conflict(home, project, findings)
     check_settings_integrity(home, project, findings, snapshot)
     check_project_settings(project, findings, snapshot)
     check_hooks(home, project, findings)
@@ -1250,9 +1361,20 @@ def selftest(base):
                 v = os.path.join(fdir, v[len("@fixture/"):])
             saved[k] = os.environ.get(k)
             os.environ[k] = str(v)
+        # 时间敏感的 fixture（如「配置比会话新」要求在 24 小时内）：跑之前把指定文件 mtime 刷成现在，
+        # 跑完还原。否则检出超过一天后 selftest 会因为墙钟时间而假失败。
+        touched = []
+        for rel in spec.get("touch") or []:
+            tp = os.path.join(fdir, rel)
+            if os.path.isfile(tp):
+                st = os.stat(tp)
+                touched.append((tp, st.st_atime, st.st_mtime))
+                os.utime(tp, None)
         try:
             result = run(home, project)
         finally:
+            for tp, at, mt in touched:
+                os.utime(tp, (at, mt))
             for k, old in saved.items():
                 if old is None:
                     os.environ.pop(k, None)

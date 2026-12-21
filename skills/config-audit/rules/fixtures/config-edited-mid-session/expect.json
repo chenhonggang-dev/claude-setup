@@ -1,4 +1,5 @@
 {
   "env": {"CONFIG_AUDIT_PS_FILE": "@fixture/ps.txt"},
+  "touch": ["home/.claude/settings.json"],
   "expect": ["config-edited-mid-session"]
 }
