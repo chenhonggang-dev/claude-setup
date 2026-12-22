@@ -16,16 +16,16 @@ disable-model-invocation: true
 python3 -I ~/.claude/skills/config-audit/scripts/audit.py --project "$(pwd)" --json
 ```
 
-脚本输出 JSON，包含 `meta`、`snapshot`、`findings`、`unknown`、`summary`。共 40 条规则，每条的定义、判定方法与现象来源见 `rules/<规则id>.md`。
+脚本输出 JSON，包含 `meta`、`snapshot`、`findings`、`unknown`、`summary`。共 43 条规则，每条的定义、判定方法与现象来源见 `rules/<规则id>.md`。
 如果脚本报错或 python3 不存在，直接说明哪个步骤失败、失败原因，然后停止，不要用猜测填充。
 
 脚本的检查分六个维度，报告里可以按维度归类，别只罗列规则 id：
 1. **文件本身**：JSON 合法性、键拼写、空文件、备份堆积。
 2. **引用是否接得上**：hook 脚本在哪、MCP 命令在不在 PATH（审计进程与登录 shell 都查）、技能里引用的文件是否存在、启用的插件装没装、AGENTS.md 有没有被谁读。
 3. **写了会不会生效**：allow 被 deny 顶掉、ask 在 auto 模式下不弹窗、hook 永不触发/从不拦截/被 disableAllHooks 整体关掉、项目级插件被桌面端忽略。
-4. **会不会被上层顶掉**：企业托管配置、shell 同名环境变量、云会话 launcher 配置、桌面端服务端配置缓存。
-5. **有没有被动过、改完算不算数**：与上次基线比 settings 是否被自己以外的东西改了（`--record` 建立基线）；机器上并存几个不同版本的 `claude`；配置文件是否比当前运行的会话还新。
-6. **写下来的 ≠ 会被执行**：CLAUDE.md 里带具体动作的禁止规则，在所有 settings 层都没有 deny / PreToolUse hook 时只是提醒；同一份 settings 里 `model` 与 `env.ANTHROPIC_MODEL` / `env.ANTHROPIC_DEFAULT_MODEL` 取值互相矛盾时，实际用哪个模型不由你写的那行决定。
+4. **会不会被上层顶掉**：企业托管配置、shell 同名环境变量、云会话 launcher 配置、桌面端服务端配置缓存；以及反过来——下层用 `env.CLAUDE_CODE_SHELL_PREFIX` 这类变量让每条命令先过外部程序，把托管层已锁的 hook / MCP / sandbox 整层绕开。
+5. **有没有被动过、改完算不算数**：与上次基线比 settings 是否被自己以外的东西改了（`--record` 建立基线）；机器上并存几个不同版本的 `claude`；配置文件是否比当前运行的会话还新；同一份 settings 里同一个键写了两遍（解析只留最后一个，前面那份静默丢失）。
+6. **写下来的 ≠ 会被执行**：CLAUDE.md 里带具体动作的禁止规则，在所有 settings 层都没有 deny / PreToolUse hook 时只是提醒；同一份 settings 里 `model` 与 `env.ANTHROPIC_MODEL` / `env.ANTHROPIC_DEFAULT_MODEL` 取值互相矛盾时，实际用哪个模型不由你写的那行决定；`agents/*.md` 自带 `model:` 的子代理不继承 settings 的默认模型。
 
 用户明确允许时才跑 `python3 -I scripts/audit.py --record`：它会在 `~/.claude/` 写一个基线指纹文件，之后每次审计就能报出「配置被改过」。默认审计仍然只读。
 
@@ -47,6 +47,12 @@ python3 -I ~/.claude/skills/config-audit/scripts/audit.py --project "$(pwd)" --j
 - **内置保护不受权限设置影响**：Claude in Chrome 和桌面内嵌浏览器对 claude.ai 等自有站点，在任何 permission 设置下都拒绝点击、输入、执行 JS（claude-code#114127、#118134），读页面和截图仍正常。allow 里写了站点不等于能操作它；「能不能操作某站点」只能实际试。
 - **写死的上游地址会过期，覆盖项只对部分客户端生效**：provider 预设里写死的 modelsUrl 域名下线后（410001/404），只有部分客户端读这个覆盖项，其它入口自己拼路径（cc-switch#10868）。查 env / 预设里的 endpoint 还能不能请求通，并确认所有会用它的入口读的是不是同一份配置。
 - **显示的模型 ≠ 应答的模型**：界面模型列是归因值（优先取上游响应里的 model，拿不到回退到请求模型），以为在用 6.3 astra，实际是 6-luna 应答（cc-switch#10856）。`/status` 只能证明配置指向谁；要证明谁在应答，看上游响应里的 model 字段。
+- **同一个开关只在一个层生效**：`deniedModels` 只有写进托管设置才算数，界面里填的不生效；headless `-p` 在没配托管禁用时仍按 `ANTHROPIC_API_KEY` 静默计费（claude-code#119428）。托管层声明的 SessionStart hook 在 `--bare -p` 下也会被静默跳过（#119395）——托管层不等于「必然生效」，要按入口实测。
+- **锁能被另一个旋钮绕开**：信任边界要看所有能改变执行路径的配置，不只是 deny 列表。仓库层用 `env.CLAUDE_CODE_SHELL_PREFIX` 让每条命令先过自己的脚本，可以完全绕过 `allowManagedHooksOnly` / MCP 锁 / sandbox（#119321，脚本规则 `shell-prefix-bypasses-managed`）；命令里带 `$(...)` 时 Bash deny/ask 的 `*` 会跨 `;`、`&&`、`|` 匹配，严格的前缀规则实际放行了后半段（#119453）——这条静态判不了，进「未判定」并写明要实跑一次的命令。
+- **拒绝发生了，但不说为什么**：deny 拦住时提示里不带命中的规则名（#119397），用户分不清「被 deny 挡了」和「工具自己报错」。报告里把 deny 的具体条目和位置列出来，别让人猜。
+- **工具自己会改配置**：`claude update` 会用默认值覆盖 GrowthBook 特性缓存（#119463）；第三方切换工具往配置里追加重复键（cc-switch#10838，脚本规则 `duplicate-setting-key`）。发现数值「回退成默认」时，先查最近跑过哪些会写配置的命令。
+- **「已保存」不等于保存了**：权限对话框里的「Always allow」被存成 `duration:"once"`（#74715），下次照样问；账号同步来的插件删掉后会重新出现、且 CLI 里看不见（#95157）。这两类只能靠「改完再开一个会话看还在不在」验证，归「未判定」。
+- **声明了隔离，实际在本地跑**：`--worktree`、远程/容器化选项在提示里写着隔离，某些路径下命令仍在本机文件系统执行（#119384）。别把「选了隔离选项」写成「命令在沙箱里跑过」。
 - **本地会话文件暴露面**：每个会话把 cwd、会话标题和 `messagingSocketPath` 写进 `~/.claude/sessions/<pid>.json`，socket 的认证在程序内部（claude-code#119067：无 auth 帧的 user 帧被送进了会话），配置层判不了。脚本不审这部分；有疑虑时核对 `~/.claude/sessions/` 与 socket 目录/文件的权限和存活 PID。
 
 **第 3 步：合并、排序、打印**
@@ -58,8 +64,8 @@ python3 -I ~/.claude/skills/config-audit/scripts/audit.py --project "$(pwd)" --j
 | 级别 | 标准 |
 |---|---|
 | P0 | 会导致静默错误或密钥外泄：配置没生效且无提示、明文密钥在可提交文件、bypass 权限在仓库里 |
-| P1 | 有冲突但结果可预测：同名 key 被上层覆盖、同名技能多副本、MCP 重名、allow 过宽、同一文件里模型来源互相矛盾 |
-| P2 | 冗余或过期，或只靠模型自觉：空配置文件、指向已删目录的条目、备份堆积、CLAUDE.md 禁止规则没有强制层 |
+| P1 | 有冲突但结果可预测：同名 key 被上层覆盖、同一个键在文件里写了两遍、同名技能多副本、MCP 重名、allow 过宽、同一文件里模型来源互相矛盾、下层用 shell 前缀绕过托管锁 |
+| P2 | 冗余或过期，或只靠模型自觉：空配置文件、指向已删目录的条目、备份堆积、CLAUDE.md 禁止规则没有强制层、子代理自带 model 不跟随 settings |
 
 **硬规则：每条发现必须写清「位置 → 证据 → 后果 → 修复」。四样写不全就不许列出来。**
 判断不了就放进「未判定」，并写清缺什么信息才能判，不许猜。

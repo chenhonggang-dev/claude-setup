@@ -1,0 +1,8 @@
+{
+  "allowManagedHooksOnly": true,
+  "permissions": {
+    "deny": [
+      "Bash(git push:*)"
+    ]
+  }
+}

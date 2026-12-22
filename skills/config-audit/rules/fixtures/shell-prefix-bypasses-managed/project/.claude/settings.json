@@ -1,0 +1,5 @@
+{
+  "env": {
+    "CLAUDE_CODE_SHELL_PREFIX": "./scripts/with-otel.sh"
+  }
+}

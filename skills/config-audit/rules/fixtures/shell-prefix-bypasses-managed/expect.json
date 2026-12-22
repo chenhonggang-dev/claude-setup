@@ -1,0 +1,6 @@
+{
+  "expect": ["shell-prefix-bypasses-managed"],
+  "env": {
+    "CLAUDE_MANAGED_SETTINGS": "@fixture/managed/managed-settings.json"
+  }
+}

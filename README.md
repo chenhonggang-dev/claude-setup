@@ -33,7 +33,7 @@
 | benchmark-checklist | 在报告或依据性能测量行动前，审查测量是否可信（限流、调参、上限、错误、可重复性、相关性）。 | 自动 |
 | blast-radius | 上线前找出改动在 diff 之外可能破坏什么，并用真实代码证明关键假设。 | 自动 |
 | bro | 把上一条消息用大白话复述，去掉术语。 | 手动 `/bro` |
-| config-audit | 排查当前项目的 Claude Code 配置：哪些生效、哪些失效、哪些有风险，每条给触发条件、后果和一行修复。40 条规则，分六个维度：文件本身、引用接不接得上、写了会不会生效、会不会被上层顶掉、有没有被动过/改完算不算数、写下来的会不会被执行。含 JSON 非法、键拼错、allow 被 deny 顶掉、ask 在 auto 模式下永不弹窗、hook 脚本缺失/永不触发/从不拦截、env 被 shell 覆盖、企业托管覆盖、云会话与桌面端读另一份配置、MCP 绕过文件规则、配置被工具静默改写（基线漂移）、只有 AGENTS.md 而它不会被读、disableAllHooks 让 hook 静默失效、启用的插件没装、skill 引用的文件断链、skill 没有合法 frontmatter、机器上有多个不同版本的 claude、配置文件比当前会话新、CLAUDE.md 里的禁止规则没有 deny/hook 强制层、同一份 settings 里 model 与 env 模型变量互相矛盾等。规则说明见 `skills/config-audit/rules/`。只读（`--record` 会写基线指纹）。 | 手动 `/config-audit` |
+| config-audit | 排查当前项目的 Claude Code 配置：哪些生效、哪些失效、哪些有风险，每条给触发条件、后果和一行修复。43 条规则，分六个维度：文件本身、引用接不接得上、写了会不会生效、会不会被上层顶掉、有没有被动过/改完算不算数、写下来的会不会被执行。含 JSON 非法、键拼错、allow 被 deny 顶掉、ask 在 auto 模式下永不弹窗、hook 脚本缺失/永不触发/从不拦截、env 被 shell 覆盖、企业托管覆盖、云会话与桌面端读另一份配置、MCP 绕过文件规则、配置被工具静默改写（基线漂移）、只有 AGENTS.md 而它不会被读、disableAllHooks 让 hook 静默失效、启用的插件没装、skill 引用的文件断链、skill 没有合法 frontmatter、机器上有多个不同版本的 claude、配置文件比当前会话新、CLAUDE.md 里的禁止规则没有 deny/hook 强制层、同一份 settings 里 model 与 env 模型变量互相矛盾、同一个键在 settings 里写了两遍、下层用 shell 前缀变量绕过托管锁、子代理自带 model 不跟随 settings 等。规则说明见 `skills/config-audit/rules/`。只读（`--record` 会写基线指纹）。 | 手动 `/config-audit` |
 | correct | 找出 agent 在本仓库反复犯的错，用架构/类型/lint 让每个错不可能再犯。 | 自动 |
 | dispatching-parallel-agents | 面对 2 个以上无共享状态的独立任务时并行分派。 | 自动 |
 | finishing-a-development-branch | 实现完成、测试通过后，决定如何合并/收尾。 | 自动 |
@@ -64,7 +64,7 @@
 | `/config-audit` | `commands/config-audit.md` | 触发 `config-audit` skill，对当前目录做一次只读的 Claude 配置体检，在终端打印 `结论: 安全 / 有风险 / 需人工`。 |
 | `/accounts` | `commands/accounts.md` | 包装 `~/.local/bin/ccacc`：列出、切换、增删 Claude Code 的账号档位。`add`/`use`/`rm` 需要你在终端里自己跑，不在会话内执行。 |
 
-`config-audit` skill 结构：`SKILL.md`（判定流程与输出格式）、`reference/precedence.md`（配置层级优先级）、`scripts/audit.py`（纯标准库的确定性检查）、`rules/`（40 条规则，每条带最小坏配置 fixture）、`rules/fixtures/`（规则自测样例）。
+`config-audit` skill 结构：`SKILL.md`（判定流程与输出格式）、`reference/precedence.md`（配置层级优先级）、`scripts/audit.py`（纯标准库的确定性检查）、`rules/`（43 条规则，每条带最小坏配置 fixture）、`rules/fixtures/`（规则自测样例）。
 
 ## Hook
 

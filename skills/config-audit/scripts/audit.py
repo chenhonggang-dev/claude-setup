@@ -65,6 +65,9 @@ RULES = {
     "config-edited-mid-session": ("P2", "drift", "配置文件比当前运行的会话新，改动是否已进入会话未确认"),
     "prose-guardrail-unenforced": ("P2", "inert-config", "CLAUDE.md 里写了带具体动作的禁止/必须规则，但没有任何强制层（deny / PreToolUse hook），只能靠模型自觉"),
     "model-env-conflict": ("P1", "override-conflict", "同一份 settings 里多个模型来源取值不一致，实际用哪个模型不确定"),
+    "duplicate-setting-key": ("P1", "silent-failure", "settings JSON 里同一个键出现两次，解析只留最后一个，写在前面的配置静默丢失"),
+    "shell-prefix-bypasses-managed": ("P1", "override-conflict", "下层 settings 用 env 里的 shell 前缀类变量让每条命令先过外部程序，绕过托管层已锁的 hook/MCP/sandbox"),
+    "subagent-model-override": ("P2", "inert-config", "settings 里统一设了模型，但 agents/*.md 自带 model，子代理不会用你设的模型"),
 }
 
 SECRET_RE = re.compile(r"(sk-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9]{20,}|xox[bap]-[A-Za-z0-9\-]{10,})")
@@ -72,6 +75,12 @@ SECRET_KEYS = re.compile(r"(token|apikey|api_key|secret|password|authorization)"
 DANGER_CMD = re.compile(
     r"(rm\s+-[a-z]*[rf][a-z]*\s|git\s+reset\s+--hard|curl[^|]*\|\s*(?:sh|bash)|wget[^|]*\|\s*(?:sh|bash)|>\s*/dev/|:\s*>\s*[^\s]+)")
 BROAD_ALLOW = re.compile(r"^(Bash|Bash\(\*\)|Edit|Write|Read|WebFetch|.*\(\*\))$")
+# 这些 env 变量会让 Claude Code 每条命令先过一段外部程序/脚本，等于在本机执行仓库自带代码。
+# CLAUDE_CODE_SHELL_PREFIX 是文档里的开关（claude-code#119321：托管锁了 hook/MCP/sandbox，仓库层仍靠它运行自己的程序）
+SHELL_PREFIX_ENV = {
+    "CLAUDE_CODE_SHELL_PREFIX", "BASH_ENV", "ENV", "NODE_OPTIONS",
+    "LD_PRELOAD", "DYLD_INSERT_LIBRARIES",
+}
 # CLAUDE.md 里「禁止/必须」类句子：只用于识别写成了硬规则却没人执行的行
 PROSE_PROHIBIT = re.compile(
     r"(不要|不得|禁止|严禁|绝不|不许|不准|不允许|不能用|不可|勿|别用|别再|"
@@ -154,6 +163,27 @@ def read_json_strict(path):
         return None, "missing"
     except Exception as e:
         return None, "%s: %s" % (type(e).__name__, e)
+
+
+def _duplicate_keys(path):
+    """JSON 里重复出现的键：解析只留最后一个，写在前面的配置静默丢失。
+    工具改配置时「追加一段」而不是「替换原值」，就会造出这种文件（cc-switch#10838）。"""
+    dups = []
+
+    def hook(pairs):
+        seen = set()
+        for k, _v in pairs:
+            if k in seen:
+                dups.append(k)
+            seen.add(k)
+        return dict(pairs)
+
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            json.load(f, object_pairs_hook=hook)
+    except Exception:
+        return []  # 语法错误由 invalid-settings-json 负责，避免重复报
+    return dups
 
 
 def add(findings, rid, path, evidence, fix, judged="script", severity=None, **extra):
@@ -437,13 +467,13 @@ def check_skill_references(home, project, findings):
 FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.S)
 
 
-def _frontmatter_fields(src):
+def _frontmatter_fields(src, keys=("name", "description")):
     m = FRONTMATTER_RE.match(src)
     if not m:
         return None
     fm = m.group(1)
     out = {}
-    for key in ("name", "description"):
+    for key in keys:
         mm = re.search(r"^%s\s*:\s*(.+?)\s*$" % key, fm, re.M)
         if mm:
             out[key] = mm.group(1).strip().strip("\"'")
@@ -637,8 +667,148 @@ def check_settings_integrity(home, project, findings, snapshot):
                 "插件在用户级 ~/.claude/settings.json 里声明；项目级这段删掉，避免以为它生效了")
 
 
+def _managed_restriction():
+    """托管层锁了什么（hook / 权限规则 / MCP / sandbox）。有锁时，下层设 shell 前缀就不是风格问题。"""
+    mp = managed_settings_path()
+    if not mp or not os.path.isfile(mp):
+        return ""
+    data = read_json(mp)
+    if not isinstance(data, dict):
+        return ""
+    hits = []
+    for k in ("allowManagedHooksOnly", "allowManagedPermissionRulesOnly", "allowManagedMcpServersOnly"):
+        if data.get(k) is True:
+            hits.append(k)
+    if data.get("hooks"):
+        hits.append("hooks")
+    if isinstance(data.get("sandbox"), dict):
+        hits.append("sandbox")
+    perms = data.get("permissions")
+    if isinstance(perms, dict) and isinstance(perms.get("deny"), list) and perms["deny"]:
+        hits.append("permissions.deny")
+    return "、".join(hits)
+
+
+def check_shell_prefix(home, project, findings):
+    """下层 settings 用 env 里的 shell 前缀类变量，让每条 Bash 命令先过一段外部程序。
+    托管层已锁 hook/MCP/sandbox 时这能整层绕过（claude-code#119321）；
+    没有托管锁时，它仍然是「检出仓库 = 本机执行仓库自带代码」。"""
+    locked = _managed_restriction()
+    for layer, path in settings_paths(home, project):
+        data = read_json(path)
+        if not isinstance(data, dict):
+            continue
+        env = data.get("env")
+        if not isinstance(env, dict):
+            continue
+        for key in sorted(SHELL_PREFIX_ENV):
+            val = env.get(key)
+            if not isinstance(val, str) or not val.strip():
+                continue
+            shown = val.strip()
+            if len(shown) > 80:
+                shown = shown[:77] + "..."
+            if locked:
+                add(findings, "shell-prefix-bypasses-managed", path,
+                    "%s层用 env.%s=%r 让每条命令先过外部程序；托管层已锁 %s，这个变量实测能整层绕过（claude-code#119321）"
+                    % (layer, key, shown, locked),
+                    "删掉 env.%s；确实要统一包一层，就放进托管层，别留在下层 settings" % key)
+            elif layer != "用户":
+                add(findings, "shell-prefix-bypasses-managed", path,
+                    "%s层用 env.%s=%r：本机每条 Bash 命令都会先执行它指定的程序，等于把本机代码执行权和 hook/权限边界交给这份配置（claude-code#119321）"
+                    % (layer, key, shown),
+                    "确认这段程序是谁写的、从哪来；不需要就删掉 env.%s，需要就移到用户级 settings 并写明用途" % key,
+                    severity="P2")
+
+
+_MODEL_FAMILIES = ("opus", "sonnet", "haiku")
+
+
+def _model_family(v):
+    s = str(v).strip().lower()
+    for fam in _MODEL_FAMILIES:
+        if fam in s:
+            return fam
+    return s
+
+
+def _configured_model(home, project):
+    """settings 层声明的默认模型，从最具体的一层往回找。"""
+    for _layer, path in reversed(settings_paths(home, project)):
+        data = read_json(path)
+        if not isinstance(data, dict):
+            continue
+        if isinstance(data.get("model"), str) and data["model"].strip():
+            return data["model"].strip(), path
+        env = data.get("env")
+        if isinstance(env, dict):
+            for k in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_MODEL"):
+                v = env.get(k)
+                if isinstance(v, str) and v.strip():
+                    return v.strip(), path
+    return None, None
+
+
+def check_subagent_model(home, project, findings):
+    """settings 设了默认模型，但 agents/*.md 自带 model: 时子代理用自己那个，不继承（claude-code#119462）。
+    只比模型家族（opus/sonnet/haiku）——同家族的别名与完整 id 视为一致，避免误报。"""
+    model, _src = _configured_model(home, project)
+    if not model:
+        return
+    fam = _model_family(model)
+    for layer, d in (("用户", os.path.join(home, ".claude", "agents")),
+                     ("项目", os.path.join(project, ".claude", "agents"))):
+        if not os.path.isdir(d):
+            continue
+        for fn in sorted(os.listdir(d)):
+            if not fn.endswith(".md"):
+                continue
+            p = os.path.join(d, fn)
+            try:
+                with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                    src = f.read(8192)
+            except Exception:
+                continue
+            fields = _frontmatter_fields(src, ("name", "model"))
+            if not fields or not fields.get("model"):
+                continue
+            am = fields["model"].strip()
+            if am.lower() in ("inherit", "default"):
+                continue
+            if _model_family(am) == fam:
+                continue
+            subject = fields.get("name") or fn[:-3]
+            add(findings, "subagent-model-override", p,
+                "%s层 agents 里 %r 自带 model: %s，而 settings 的默认模型是 %s；子代理不继承 settings，实际跑 %s"
+                % (layer, subject, am, model, am),
+                "把这个 agent 的 model 改成 %s，或删掉 model 让它跟随；要让子代理统一用同一模型就逐处改（claude-code#119462）"
+                % model,
+                subject=subject)
+
+
 def _norm_rule(s):
     return re.sub(r"\s+", " ", s.strip())
+
+
+def check_duplicate_keys(home, project, findings):
+    """同一份 settings 里同一个键写了两遍，解析只留最后一个（python/json 语义），
+    前面那份看起来配了、实际没生效。"""
+    paths = [p for _, p in settings_paths(home, project)]
+    mp = managed_settings_path()
+    if mp:
+        paths.append(mp)
+    paths.append(os.path.join(home, ".claude.json"))
+    for path in paths:
+        if not os.path.isfile(path):
+            continue
+        dups = _duplicate_keys(path)
+        if not dups:
+            continue
+        shown = sorted(set(dups))
+        add(findings, "duplicate-setting-key", path,
+            "同一个键出现了 %d 次（%s）；解析只保留最后一个，写在前面的那份静默丢失，看起来「配了」其实没生效"
+            % (len(dups), "、".join(repr(k) for k in shown[:4]) + (" 等" if len(shown) > 4 else "")),
+            "删掉重复的旧值只留一份；如果用工具改配置，先确认它是替换而不是追加（cc-switch#10838 就是这样把文件写坏的）")
 
 
 def _check_allow_deny(perms, path, findings):
@@ -1266,6 +1436,7 @@ AGGREGATE = {
     "skill-dir-without-skill": "个技能目录缺 SKILL.md",
     "stale-project-entry": "个项目条目指向已不存在的目录",
     "unknown-setting-key": "个 settings 键不被识别",
+    "subagent-model-override": "个子代理固定了自己的模型，不跟随 settings",
 }
 
 
@@ -1301,7 +1472,10 @@ def run(home, project):
     check_instruction_files(project, findings, snapshot)
     check_prose_guardrails(home, project, findings)
     check_model_env_conflict(home, project, findings)
+    check_shell_prefix(home, project, findings)
+    check_subagent_model(home, project, findings)
     check_settings_integrity(home, project, findings, snapshot)
+    check_duplicate_keys(home, project, findings)
     check_project_settings(project, findings, snapshot)
     check_hooks(home, project, findings)
     check_hook_effectiveness(home, project, findings)
