@@ -1,8 +1,8 @@
 # Claude Code 配置快照
 
-本机 Claude Code 的 skill、agent、hook、MCP 与 plugin 配置备份。最近同步 2026-12-14，Claude Code 2.1.346，macOS。
+本机 Claude Code 的 skill、agent、hook、MCP 与 plugin 配置备份。最近同步 2026-12-24，Claude Code 2.1.356，macOS。
 
-当前状态：**21 个本地 skill、2 个斜杠命令、1 个本地 agent、3 个 hook、2 个 MCP 服务器、1 个插件市场（mattpocock-skills）**。
+当前状态：**24 个本地 skill、2 个斜杠命令、1 个本地 agent、3 个 hook、2 个 MCP 服务器、1 个插件市场（mattpocock-skills）**。
 
 > 本仓库会整体覆盖旧快照。`settings.json` 中的网关 token 已脱敏为 `<YOUR_GATEWAY_TOKEN>`，其余内容与本机一致。
 
@@ -12,7 +12,7 @@
 .
 ├── CLAUDE.md                     全局指令（回复风格、诊断 vs 执行、编码纪律）
 ├── settings.json                 ~/.claude/settings.json（token 已脱敏）
-├── skills/                       21 个本地 skill（各自含 SKILL.md）
+├── skills/                       24 个本地 skill（各自含 SKILL.md）
 ├── commands/config-audit.md      /config-audit 斜杠命令
 ├── commands/accounts.md          /accounts 斜杠命令（包装 ~/.local/bin/ccacc）
 ├── agents/comment-sicko.md       本地 agent
@@ -35,6 +35,7 @@
 | bro | 把上一条消息用大白话复述，去掉术语。 | 手动 `/bro` |
 | config-audit | 排查当前项目的 Claude Code 配置：哪些生效、哪些失效、哪些有风险，每条给触发条件、后果和一行修复。45 条规则，分六个维度：文件本身、引用接不接得上、写了会不会生效、会不会被上层顶掉、有没有被动过/改完算不算数、写下来的会不会被执行。含 JSON 非法、键拼错、allow 被 deny 顶掉、ask 在 auto 模式下永不弹窗、hook 脚本缺失/永不触发/从不拦截、env 被 shell 覆盖、企业托管覆盖、云会话与桌面端读另一份配置、MCP 绕过文件规则、配置被工具静默改写（基线漂移）、只有 AGENTS.md 而它不会被读、disableAllHooks 让 hook 静默失效、启用的插件没装、skill 引用的文件断链、skill 没有合法 frontmatter、机器上有多个不同版本的 claude、配置文件比当前会话新、CLAUDE.md 里的禁止规则没有 deny/hook 强制层、同一份 settings 里 model 与 env 模型变量互相矛盾、同一个键在 settings 里写了两遍、下层用 shell 前缀变量绕过托管锁、子代理自带 model 不跟随 settings、技能标了 `context: fork` 后 frontmatter 的 hook 静默不注册、hook 的 `if` 只匹配 Edit 而 Write 能绕过等。规则说明见 `skills/config-audit/rules/`。只读（`--record` 会写基线指纹）。 | 手动 `/config-audit` |
 | correct | 找出 agent 在本仓库反复犯的错，用架构/类型/lint 让每个错不可能再犯。 | 自动 |
+| create-verification-skill | 读仓库后为项目生成 `.claude/skills/verify-<app>/`：Launch / Doctor / Drive / Evidence / Cleanup / Helpers 六节，加一份 `features/` 功能地图；生成后必须自己跑通一个功能并留下证据才算交付。来源 pstack（已改 Cursor→Claude Code 路径）。 | 手动 `/create-verification-skill` |
 | dispatching-parallel-agents | 面对 2 个以上无共享状态的独立任务时并行分派。 | 自动 |
 | finishing-a-development-branch | 实现完成、测试通过后，决定如何合并/收尾。 | 自动 |
 | how | 讲清一个子系统怎么运行、新代码该放在哪；派只读子代理探一次，产出资深工程师能直接上手的架构说明。 | 手动 `/how` |
@@ -42,7 +43,9 @@
 | interrogate | 四个对抗方试图打穿一个改动，只有能用实际运行证明的问题才保留；只报告不修改，每个发现给命令、输出、违背了哪条意图。 | 手动 `/interrogate` |
 | ketchup | 用大白话和小图示补上用户上条消息以来发生的变化，并列出等待用户处理的事项。 | 手动 `/ketchup` |
 | no-comments | 召唤 Comment Sicko，修复被接受的发现，并为声称的约束提供代码化表达。 | 手动 |
+| no-prose | 审项目里写给 agent 看的散文（CLAUDE.md、AGENTS.md、`.claude/skills`、架构文档）：能强制的改成类型/lint/测试并删掉原文，剩下的用盲测消融决定留不留。只管项目文件，全局 `~/.claude/` 归 config-audit。来源 pstack（已去掉对 poteto-mode 评测手册的依赖，改接 correct）。 | 手动 `/no-prose` |
 | quality-gate | 对本次改动做质量门禁：先跑机器检查拿证据，再判断测试假绿、失败路径、契约与回滚，给 PASS/FAIL/NEED_HUMAN。 | 手动 |
+| recall | 开工或接续前重建最近的工作上下文：并行子代理挖自己的会话记录（`~/.claude/projects/<slug>/`）+ 扫共享记录（PR、issue、文档），再对 git/gh 核实，交一份 capsule / threads / problems / next move。来源 pstack（已改 Cursor 会话路径为 Claude Code，去掉 poteto-mode 依赖）。 | 手动 `/recall` |
 | receiving-code-review | 收到代码评审意见、实施建议前使用，要求技术严谨。 | 自动 |
 | sharpen | 先回答四个问题（顶尖的人会多做什么、从什么原始材料开始、用什么方法、靠什么独立证明结果对），再把需求重写成更深的版本，而不是更大的版本。 | 手动 `/sharpen` |
 | show-me-your-work | 为长时间/无人值守的工作保留可审阅的决策轨迹（TSV：决策、原因、证据、结果）。 | 自动 |
@@ -50,6 +53,8 @@
 | using-git-worktrees | 开始需要隔离的特性开发或执行实现计划前，确保有独立 worktree。 | 自动 |
 | verification-before-completion | 声称"完成/已修复/通过"、提交或建 PR 前，必须跑验证命令并确认输出。 | 自动 |
 | why | 回答"为什么这样做/为什么选 Y"、设计理由、回归、复盘、有数据支撑的阈值，给带引用的结论。 | 手动 `/why` |
+
+> 其中 17 个来自 pstack（上游 `cursor/plugins` 的 `harness/pstack`，MIT），已按 Claude Code 改写：路径 `.cursor/` → `.claude/`，会话记录用 `~/.claude/projects/<slug>/<session>.jsonl`，去掉对未安装的 `poteto-mode` / `principle-encode-lessons-in-structure` 的依赖，改接本机的 `correct`、`unslop`、`quality-gate`。上游 2026-12-04 之后的改动需要手工再对一次，拷贝不会自动更新。
 
 ## 本地 Agent
 
