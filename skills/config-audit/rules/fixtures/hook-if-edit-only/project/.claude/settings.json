@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Edit(/work/canary/**)",
+            "command": "\"$HOME/.claude/hooks/canary-guard.sh\""
+          }
+        ]
+      }
+    ]
+  }
+}

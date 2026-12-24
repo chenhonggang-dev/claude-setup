@@ -68,6 +68,8 @@ RULES = {
     "duplicate-setting-key": ("P1", "silent-failure", "settings JSON 里同一个键出现两次，解析只留最后一个，写在前面的配置静默丢失"),
     "shell-prefix-bypasses-managed": ("P1", "override-conflict", "下层 settings 用 env 里的 shell 前缀类变量让每条命令先过外部程序，绕过托管层已锁的 hook/MCP/sandbox"),
     "subagent-model-override": ("P2", "inert-config", "settings 里统一设了模型，但 agents/*.md 自带 model，子代理不会用你设的模型"),
+    "skill-fork-drops-hooks": ("P1", "silent-failure", "技能标了 context: fork，frontmatter 里的 hooks 在 fork 执行时不注册，护栏静默消失"),
+    "hook-if-edit-only": ("P1", "silent-failure", "hook 的 if 只写了 Edit(路径)，同一文件用 Write/NotebookEdit 就不触发，护栏只挡一半"),
 }
 
 SECRET_RE = re.compile(r"(sk-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9]{20,}|xox[bap]-[A-Za-z0-9\-]{10,})")
@@ -513,6 +515,63 @@ def check_skill_frontmatter(home, project, findings):
                     "frontmatter 的 name 是 %r，与目录名 %r 不一致；按哪个名字调用不确定" % (fields["name"], name),
                     "把 name 改成目录名，或把目录改名为 name；两处一致后再同步到仓库",
                     subject=name, severity="P2")
+
+
+def check_skill_fork_hooks(home, project, findings):
+    """技能 frontmatter 里同时写了 context: fork 和 hooks：
+    按 README 推荐的方式给技能挂护栏，但 fork 执行时 hook 根本不注册，
+    工具调用照常放行，输出也看不出来（claude-code#120102，2.1.357 复现；#40630 是同类的旧报告）。"""
+    skills, _ = collect_skills(home, project)
+    for name, places in sorted(skills.items()):
+        for layer, d in places:
+            if layer.startswith("plugin"):
+                continue
+            md = os.path.join(d, "SKILL.md")
+            try:
+                with open(md, "r", encoding="utf-8", errors="ignore") as f:
+                    src = f.read(8192)
+            except Exception:
+                continue
+            m = FRONTMATTER_RE.match(src)
+            if not m:
+                continue
+            fm = m.group(1)
+            if not re.search(r"^context\s*:\s*['\"]?fork['\"]?\s*$", fm, re.M):
+                continue
+            if not re.search(r"^hooks\s*:", fm, re.M):
+                continue
+            add(findings, "skill-fork-drops-hooks", md,
+                "frontmatter 同时有 context: fork 与 hooks：fork 执行时这段 hook 不会注册，工具调用直接放行，且无任何提示",
+                "去掉 context: fork，或把 hook 挪到 settings.json / 插件 hooks.json；要的是护栏，就别让它挂在一个 fork 技能上",
+                subject=name)
+
+
+IF_EDIT_RE = re.compile(r"^\s*Edit\s*\(")
+
+
+def check_hook_if_bypass(home, project, findings):
+    """PreToolUse hook 用 if: "Edit(<路径>)" 限定范围，matcher 里却还带着 Write / NotebookEdit：
+    if 不匹配 Write，同一个文件换个工具写就绕过护栏（claude-code#116910）。"""
+    for _layer, path in settings_paths(home, project):
+        data = read_json(path)
+        if not isinstance(data, dict):
+            continue
+        for event, group, hook in _hook_entries(data):
+            if event != "PreToolUse":
+                continue
+            cond = hook.get("if")
+            if not isinstance(cond, str) or not IF_EDIT_RE.match(cond):
+                continue
+            matcher = (group.get("matcher") or "").strip()
+            if matcher and matcher != "*":
+                tools = {t.strip() for t in matcher.split("|") if t.strip()}
+                if not ({"Write", "NotebookEdit"} & tools):
+                    continue
+            add(findings, "hook-if-edit-only", path,
+                "PreToolUse hook 的 if 是 %r，matcher 是 %r：if 只认 Edit，换成 Write/NotebookEdit 写同一路径时这条 hook 不触发"
+                % (cond, matcher or "(空=所有工具)"),
+                "把 if 改成同时覆盖 Edit 与 Write（如 Edit(<路径>)|Write(<路径>)），或去掉 if 在脚本里自己判断；改完用 Write 实测一次能否被拦",
+                subject=cond)
 
 
 def check_enabled_plugins(home, project, findings):
@@ -1437,6 +1496,8 @@ AGGREGATE = {
     "stale-project-entry": "个项目条目指向已不存在的目录",
     "unknown-setting-key": "个 settings 键不被识别",
     "subagent-model-override": "个子代理固定了自己的模型，不跟随 settings",
+    "skill-fork-drops-hooks": "个技能同时写了 context: fork 与 frontmatter hooks",
+    "hook-if-edit-only": "条 hook 的 if 只匹配 Edit 路径",
 }
 
 
@@ -1489,6 +1550,8 @@ def run(home, project):
     check_mcp(home, project, findings, snapshot)
     check_skills(home, project, findings, snapshot)
     check_skill_frontmatter(home, project, findings)
+    check_skill_fork_hooks(home, project, findings)
+    check_hook_if_bypass(home, project, findings)
     check_skill_references(home, project, findings)
     check_plugin_manifest(home, findings)
     check_enabled_plugins(home, project, findings)

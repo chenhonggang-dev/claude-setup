@@ -16,13 +16,13 @@ disable-model-invocation: true
 python3 -I ~/.claude/skills/config-audit/scripts/audit.py --project "$(pwd)" --json
 ```
 
-脚本输出 JSON，包含 `meta`、`snapshot`、`findings`、`unknown`、`summary`。共 43 条规则，每条的定义、判定方法与现象来源见 `rules/<规则id>.md`。
+脚本输出 JSON，包含 `meta`、`snapshot`、`findings`、`unknown`、`summary`。共 45 条规则，每条的定义、判定方法与现象来源见 `rules/<规则id>.md`。
 如果脚本报错或 python3 不存在，直接说明哪个步骤失败、失败原因，然后停止，不要用猜测填充。
 
 脚本的检查分六个维度，报告里可以按维度归类，别只罗列规则 id：
 1. **文件本身**：JSON 合法性、键拼写、空文件、备份堆积。
 2. **引用是否接得上**：hook 脚本在哪、MCP 命令在不在 PATH（审计进程与登录 shell 都查）、技能里引用的文件是否存在、启用的插件装没装、AGENTS.md 有没有被谁读。
-3. **写了会不会生效**：allow 被 deny 顶掉、ask 在 auto 模式下不弹窗、hook 永不触发/从不拦截/被 disableAllHooks 整体关掉、项目级插件被桌面端忽略。
+3. **写了会不会生效**：allow 被 deny 顶掉、ask 在 auto 模式下不弹窗、hook 永不触发/从不拦截/被 disableAllHooks 整体关掉、技能带上 `context: fork` 后 frontmatter 里的 hook 静默不注册、hook 的 `if` 只匹配 Edit 而换 Write 写同一文件就绕过、项目级插件被桌面端忽略。
 4. **会不会被上层顶掉**：企业托管配置、shell 同名环境变量、云会话 launcher 配置、桌面端服务端配置缓存；以及反过来——下层用 `env.CLAUDE_CODE_SHELL_PREFIX` 这类变量让每条命令先过外部程序，把托管层已锁的 hook / MCP / sandbox 整层绕开。
 5. **有没有被动过、改完算不算数**：与上次基线比 settings 是否被自己以外的东西改了（`--record` 建立基线）；机器上并存几个不同版本的 `claude`；配置文件是否比当前运行的会话还新；同一份 settings 里同一个键写了两遍（解析只留最后一个，前面那份静默丢失）。
 6. **写下来的 ≠ 会被执行**：CLAUDE.md 里带具体动作的禁止规则，在所有 settings 层都没有 deny / PreToolUse hook 时只是提醒；同一份 settings 里 `model` 与 `env.ANTHROPIC_MODEL` / `env.ANTHROPIC_DEFAULT_MODEL` 取值互相矛盾时，实际用哪个模型不由你写的那行决定；`agents/*.md` 自带 `model:` 的子代理不继承 settings 的默认模型。
@@ -40,6 +40,7 @@ python3 -I ~/.claude/skills/config-audit/scripts/audit.py --project "$(pwd)" --j
 - **env 与实际不符**：`settings.json` 的 `env` 是否指向不存在的模型组、失效的地址，或与当前 Claude Code 版本不兼容的开关。
 - **声明了 ≠ 生效（运行期）**：静态检查只能证明"配了"，证明不了"拦得住"。凡是 hook 声称拦截某类操作、allow 声称允许某条命令的，一律放进「未判定」，并写清验证方式：实际执行一次那条命令看是否被拦；用 `/status` 看实际生效值；开 hooks 调试输出确认 hook 有没有被调度。不要把"配置存在"写成"规则生效"。
 - **生效分三层，别混成一层**：注册了 → 运行了 → 输出被采纳，是三件不同的事（claude-code#116941：SessionStart hook 在 `/compact` 后确实跑了，但 `additionalContext` 从没到模型）。报告里写"hook 生效"之前，先想清楚你说的是第几层；只能证明第一层的，就写第一层。
+- **护栏只覆盖一半工具**：`if: "Edit(<路径>)"` 不匹配 Write / NotebookEdit，同一个文件换个工具写就不触发（claude-code#116910，脚本规则 `hook-if-edit-only`）；同一报告里另外四处「限制只在一个路径上成立」的情况静态判不了，进「未判定」，写明用哪个工具、哪个路径实跑一次。
 - **改完算不算数**：`config-edited-mid-session` 只说明配置文件比当前会话新，不说明没生效——能在当前会话热加载的配置项，它照样有效。别把它写成「你的改动没生效」。
 - **同源配置 ≠ 同入口生效**：同一份配置在 CLI、桌面端、云会话（claude.ai/code）里读的文件并不相同（用户级 settings / remote-settings.json 缓存 / launcher-settings.json）。脚本能比对本地存在的这几份文件，但服务端改完没有下发、或只有部分会话拿到部分字段（如 `OTEL_RESOURCE_ATTRIBUTES`），只能靠「换一个入口实际跑一次、比对生效值」来判——这类一律进「未判定」。
 - **同一授权 ≠ 同一入口生效**：GitHub 已连接、设置页显示云会话可用，主聊天和每个定时任务仍报 403，同一聊天里开出的线程会话却带着 `add_repo` 能读同一个私有仓库（claude-code#118713）。主聊天 / 线程会话 / 定时任务 / 云会话的权限与工具集不共享，配置文件里看不出来；只能逐个入口实际跑一次，归「未判定」。
@@ -64,7 +65,7 @@ python3 -I ~/.claude/skills/config-audit/scripts/audit.py --project "$(pwd)" --j
 | 级别 | 标准 |
 |---|---|
 | P0 | 会导致静默错误或密钥外泄：配置没生效且无提示、明文密钥在可提交文件、bypass 权限在仓库里 |
-| P1 | 有冲突但结果可预测：同名 key 被上层覆盖、同一个键在文件里写了两遍、同名技能多副本、MCP 重名、allow 过宽、同一文件里模型来源互相矛盾、下层用 shell 前缀绕过托管锁 |
+| P1 | 有冲突但结果可预测：同名 key 被上层覆盖、同一个键在文件里写了两遍、同名技能多副本、MCP 重名、allow 过宽、同一文件里模型来源互相矛盾、下层用 shell 前缀绕过托管锁、fork 技能上的 hook 静默不注册、hook 的 if 只挡住 Edit |
 | P2 | 冗余或过期，或只靠模型自觉：空配置文件、指向已删目录的条目、备份堆积、CLAUDE.md 禁止规则没有强制层、子代理自带 model 不跟随 settings |
 
 **硬规则：每条发现必须写清「位置 → 证据 → 后果 → 修复」。四样写不全就不许列出来。**

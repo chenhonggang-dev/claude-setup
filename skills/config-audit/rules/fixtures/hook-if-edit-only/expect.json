@@ -1,0 +1,4 @@
+{
+  "expect": ["hook-if-edit-only"],
+  "env": {"CONFIG_AUDIT_PS_FILE": "@fixture/ps.txt"}
+}
