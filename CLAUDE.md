@@ -46,6 +46,19 @@ last; recency is not authority.
   stay as they are; every changed line traces to the request.
 - A multi-step task starts with a checklist, each step naming its verification.
 
+## When corrected: shift left
+
+When the user corrects a mistake, or you find one yourself, fix the cause at
+the highest level that works, not only this instance:
+
+1. Make it impossible — architecture, data shape, types, one source of truth.
+2. Intercept it before delivery — a test, static check or pre-check that fails
+   on the real past mistake.
+3. Only for judgment calls, write it into CLAUDE.md, a skill or memory.
+
+Skip a level only when it would be over-engineering. When delegating, put
+"the prevention mechanism landed and can be verified" in the done criteria.
+
 ## Diagnosis vs. execution: ask before editing
 
 When the user reports a problem, asks a question, or describes a symptom without
